@@ -86,7 +86,6 @@ def temp_yaml_config(tmp_path):
             "firewall": {},
         },
         "ai": {"enabled": False},
-        "system_tray": {"enabled": False},
         "logging": {"level": "WARNING"},
         "mcp_servers": [],
         "skills": {"enabled": False},

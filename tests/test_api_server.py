@@ -104,6 +104,7 @@ class _FakeAgent:
         self.save_calls = 0
         self.clear_calls = 0
         self.opened = []
+        self.deleted = []
 
     def run_stream(self, message, ephemeral=False):
         self.messages_sent.append(message)
@@ -138,6 +139,12 @@ class _FakeAgent:
     def save_conversation(self):
         self.save_calls += 1
         return f"kb-{self.save_calls}"
+
+    def delete_conversation(self, conversation_id):
+        if conversation_id != "conv-1":
+            raise KeyError(f"未知会话: {conversation_id}")
+        self.deleted.append(conversation_id)
+        return True
 
     def clear_conversation(self):
         self.clear_calls += 1
@@ -329,6 +336,20 @@ class TestHTTPEndpoints:
 
         status, data = _json_request(srv.port, "POST", "/api/conversations/save")
         assert status == 200 and data["saved"] == "kb-2"
+
+        status, data = _json_request(
+            srv.port, "POST", "/api/conversations/delete",
+            {"conversation_id": "conv-1"})
+        assert status == 200 and data == {"deleted": True, "conversation_id": "conv-1"}
+        assert agent.deleted == ["conv-1"]
+
+        status, data = _json_request(
+            srv.port, "POST", "/api/conversations/delete",
+            {"conversation_id": "missing"})
+        assert status == 404
+        status, data = _json_request(
+            srv.port, "POST", "/api/conversations/delete", {})
+        assert status == 400
 
     def test_chat_validation_and_streaming(self, server_factory):
         agent = _FakeAgent([

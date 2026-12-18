@@ -168,6 +168,23 @@ class TranscriptStore:
     def list_conversation_ids(self) -> List[str]:
         return sorted(p.stem for p in self.base_dir.glob("*.jsonl"))
 
+    def delete(self, conversation_id: str) -> bool:
+        """删除某个会话的 transcript 文件并清理内存缓存。"""
+        path = self._path(conversation_id)   # 非法 id 会抛 ValueError
+        with self._lock:
+            self._seen_turns.pop(conversation_id, None)
+            self._bm25.pop(conversation_id, None)
+            self._bm25_turns.pop(conversation_id, None)
+            if not path.is_file():
+                return False
+            try:
+                path.unlink()
+                logger.info("transcript 已删除: %s", conversation_id)
+                return True
+            except OSError as e:  # noqa: BLE001
+                logger.warning("transcript 删除失败(%s)", e)
+                return False
+
     # ---- 回查 ----
 
     def _ensure_index(self, conversation_id: str) -> Bm25Index:

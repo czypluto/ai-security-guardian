@@ -16,34 +16,11 @@
 
 ## 📸 效果预览
 
-### CLI Agent
-
-```bash
-$ python agent_cli.py "全面扫描我的网络安全"
-
-  [agent] 网络威胁检测 ← 扫描当前所有活跃网络连接
-  [tool] scan_network()
-  → 42 个活跃连接, 0 个可疑 IP
-  [agent] 网络威胁检测 ✓ 网络状态正常，无可疑 IP
-  [agent] 恶意进程检测 ← 检查当前运行进程
-  [tool] scan_processes()
-  → 0 个可疑进程
-  [agent] 恶意进程检测 ✓ 未发现可疑进程
-  [agent] 安全隔离 ← 检查防火墙与防护状态
-  [tool] check_firewall()
-  → 防火墙: 开启 | Defender: 开启
-  [agent] 安全隔离 ✓ 防护已开启
-
-🛡️ 系统状态: 安全
-当前没有发现活跃威胁。防火墙和 Defender 均正常运行。
-网络连接数正常，无可疑进程。
-```
-
 ### Vue 3 + Electron 桌面界面
 
 极简桌面应用（浅色/深色随系统）：概览页只保留安全状态、四项核心指标与系统行；
-对话页只保留消息流与输入框，子智能体调用过程以单行状态提示，敏感操作弹出确认。
-界面通过本地 HTTP/NDJSON API 与 Python 后端通信。
+对话页只保留消息流与输入框，子智能体调用过程以单行状态提示，敏感操作弹出确认；
+设置页支持 DeepSeek 预设与自定义 OpenAI 兼容端点。界面通过本地 HTTP/NDJSON API 与 Python 后端通信。
 
 ---
 
@@ -67,7 +44,7 @@ $ python agent_cli.py "全面扫描我的网络安全"
 │  │     │           │            │                          │  │
 │  │     ▼           ▼            ▼                          │  │
 │  │  Electron UI  System Tray   LLM Client                 │  │
-│  │  (Vue 3)      (pystray)     (多模型故障转移)             │  │
+│  │  (Vue 3)      (Tray)        (多模型故障转移)             │  │
 │  │      │                                                 │  │
 │  │      ▼  HTTP/NDJSON (pc_agent/api_server.py)           │  │
 │  └────────────────────────────────────────────────────────┘  │
@@ -123,14 +100,12 @@ $ python agent_cli.py "全面扫描我的网络安全"
 - ✅ **31 个内置工具 + `query_history`** — 安全扫描、威胁情报、CVE 查询、命令沙箱、
   自审计、下载扫描、历史回查
 - ✅ **人工审批闸门** — `run_command` / `install_skill` / `recommend_mcp_server`
-  等执行前暂停等用户确认（CLI 命令行确认，GUI 弹对话框）
+  等执行前暂停等用户确认（桌面端弹确认对话框）
 - ✅ **崩溃可恢复** — 图状态落在 SQLite，审批中断后重启用同一 `thread_id` 可续跑
 - ✅ **上下文压缩** — 按 token 预算把较早的 turn 压成结构化摘要；
   完整历史保存在 JSONL 长期副本中
-- ✅ **会话历史** — turn 级 append-only JSONL + 会话索引；GUI「历史」按钮或
-  CLI `/history` `/open <id>` 可切回旧会话继续聊
-- ✅ **逐 token 流式输出** — GUI 与 CLI 都是逐字显示
-- ✅ **CLI 对话模式** — `/tools` `/save` `/kb` `/history` `/open` `/run` `/model` `/clear` 等
+- ✅ **会话历史** — turn 级 append-only JSONL + 会话索引；桌面端「历史」抽屉可打开、续聊或删除旧会话
+- ✅ **逐 token 流式输出** — 桌面端逐字显示
 
 ### 🌐 威胁情报
 - ✅ **AlienVault OTX** — IP/域名/文件哈希信誉查询（免费 API，5 分钟缓存）
@@ -183,11 +158,9 @@ $ python agent_cli.py "全面扫描我的网络安全"
 ### 💻 用户界面
 | 界面 | 启动方式 | 说明 |
 |------|----------|------|
-| Electron 桌面界面 | `python pc_agent/main.py --gui` | Vue 3 + Vite；概览 + 对话 + 审批确认 |
+| Electron 桌面界面 | `python pc_agent/main.py` | Vue 3 + Vite；概览 + 对话 + 审批确认 + 模型配置 |
 | 开发模式界面 | `cd ui && npm run dev` | Vite dev server + Electron，自动拉起 Python 后端 |
-| CLI 命令行 | `python pc_agent/main.py` | 彩色日志，适合后台运行 |
-| 本地 HTTP API | `python pc_agent/main.py --api-server` | NDJSON 流式，供界面与自动化共用 |
-| 系统托盘 | CLI 模式可选 | pystray 状态图标 |
+| 本地 HTTP API | `python pc_agent/main.py --api-server` | 后端内部接口，NDJSON 流式，Electron 自动调用 |
 
 ---
 
@@ -249,10 +222,10 @@ START → prepare → compress → supervisor ─┬─(无 delegate tool_calls)
 - **审批机制不变**：敏感工具仍经过唯一的 `interrupt()` 纯节点 `approval`，
   `tools` 节点永不重放，副作用恰好发生一次。
 - 拒绝不抛异常，而是作为工具结果回给子智能体/总控，模型可改方案或解释。
-- CLI 在无交互 stdin 时自动降级为 `auto_reject`，只有显式 `--yes` 才自动批准。
+- 无交互环境（如 `--api-server` 后端）自动降级为 `auto_reject`，由桌面端审批接口显式提交决策。
 - checkpointer 默认落盘到 SQLite；`agent.checkpoint_backend: memory` 可用于测试。
 - 事件流兼容原契约并新增 `agent_start` / `agent_end` 展示总控到子智能体的委派过程
-  （CLI 打印 `[agent] ...`，GUI 对话窗口显示「子智能体:xxx」）。
+  （桌面端对话窗口显示「子智能体:xxx」）。
 - `graph_model.GuardianChatModel` 与 `graph_tools.GuardianTool` 是薄适配层：
   保留自研 `LLMRouter` 的多 provider 故障转移与 `ToolRegistry.execute` 语义。
 
@@ -304,26 +277,14 @@ DEEPSEEK_API_KEY=sk-xxxx
 
 > 💡 不配置 API Key 也可运行基础监控与本地安全扫描，AI 对话功能受限。
 
-### 4. 启动
+### 4. 启动桌面端
 
 ```bash
-# 桌面界面 (Electron，连接已构建的 ui/dist)
-python pc_agent/main.py --gui
-
-# 前端开发模式 (Vite dev server + Electron，自动拉起 Python 后端)
-cd ui && npm run dev
-
-# 仅启动本地 HTTP API (供界面 / 自动化 / Agent 调用)
-python pc_agent/main.py --api-server --api-port 8765
-
-# 或者 CLI 模式
+# 桌面界面（Electron，连接已构建的 ui/dist）
 python pc_agent/main.py
 
-# AI Agent 对话模式
-python agent_cli.py --chat
-
-# AI Agent 单次执行
-python agent_cli.py "扫描我的网络安全"
+# 前端开发模式（Vite dev server + Electron，自动拉起 Python 后端）
+cd ui && npm run dev
 ```
 
 ### 5. 安全基线 (首次运行建议执行)
@@ -338,12 +299,33 @@ python agent/self_audit.py --full
 
 ---
 
+## 🧩 模块边界（解耦）
+
+```
+ui/ (Vue 3)  ──HTTP/NDJSON──▶  pc_agent/api_server.py     协议层：路由 / 流 / 错误码
+                                      │
+                                      ▼
+                              pc_agent/bridge.py           编排层：会话 / Agent / 审批 / 历史
+                                 │           │
+                                 ▼           ▼
+                pc_agent/controller.py   agent/ (多智能体核心)
+                pc_agent/llm_settings.py agent/providers.py (供应商元数据唯一来源)
+                                         agent/tool_registry.py (工具框架)
+```
+
+- `api_server.py` 不包含业务逻辑；`bridge.py` 不依赖 HTTP，可独立测试/替换传输层
+- `llm_settings.py` 不依赖 HTTP / Controller，只负责配置校验与持久化
+- `controller.py` / `logging_setup.py` / `desktop_launcher.py` 与入口 `main.py` 分离
+- 工具框架 `tool_registry.py` 与内置工具实现 `tools.py` 分离；Agent 只依赖框架
+- 供应商元数据集中在 `agent/providers.py`，配置加载、设置面板、LLM 客户端共用
+
+---
+
 ## 📂 项目结构
 
 ```
 ai-security-guardian/
 ├── README.md                          # 本文件
-├── agent_cli.py                       # AI Agent CLI 入口
 ├── generate_integrity_manifest.py     # 完整性清单生成脚本
 ├── pyproject.toml                     # 依赖与入口 (poetry)
 ├── requirements-lock.txt              # 依赖快照 (完整性清单哈希用)
@@ -354,6 +336,8 @@ ai-security-guardian/
 │   ├── graph_model.py                 #   LLMRouter → BaseChatModel 适配
 │   ├── graph_tools.py                 #   ToolDef → BaseTool 适配
 │   ├── subagents.py                   #   子智能体分工表 (工具所有权 + 提示词)
+│   ├── providers.py                   #   LLM 供应商元数据 (唯一来源)
+│   ├── tool_registry.py               #   工具框架 (ToolDef / ToolRegistry)
 │   ├── core.py                        #   AgentCore: 装配 + 事件翻译 + 历史归档
 │   ├── config.py                      #   Agent 配置 + 系统提示词
 │   ├── context.py                     #   token 估算 / 安全窗口 / 工具结果压缩
@@ -376,8 +360,13 @@ ai-security-guardian/
 │   └── installer.py                   #   技能安装 + MCP 推荐 (含扫描)
 │
 ├── pc_agent/                          # 💻 PC 端安全引擎
-│   ├── main.py                        #   主入口 GuardianController
-│   ├── api_server.py                  #   本地 HTTP/NDJSON API + 审批握手
+│   ├── main.py                        #   桌面端入口 (Electron 启动)
+│   ├── controller.py                  #   监控引擎 GuardianController
+│   ├── desktop_launcher.py            #   Electron 启动器
+│   ├── logging_setup.py               #   日志配置 (轮转文件)
+│   ├── api_server.py                  #   HTTP/NDJSON 协议层 (路由/流)
+│   ├── bridge.py                      #   UI ↔ Controller/Agent 编排 + 审批握手
+│   ├── llm_settings.py                #   模型配置持久化 (.env + config.yaml)
 │   ├── quick_actions.py               #   快速扫描/病毒/漏洞/修复本地报告
 │   ├── requirements.txt               #   pip 安装用的依赖清单
 │   ├── security_monitor.py            #   安全事件监控 (EventLog)
@@ -385,7 +374,6 @@ ai-security-guardian/
 │   ├── process_monitor.py             #   可疑进程检测
 │   ├── firewall_checker.py            #   防火墙/Defender 检查
 │   ├── llm_client.py                  #   多模型 LLM 客户端
-│   ├── system_tray.py                 #   系统托盘 (CLI 模式可选)
 │   └── ai_status.py                   #   AI 状态追踪
 │
 ├── ui/                                # 🖥️ 桌面界面 (Vue 3 + Vite + Electron)
@@ -502,9 +490,8 @@ agent:
 | **多智能体协作** | Supervisor + 12 个专门子智能体 | 工具所有权隔离 + 顺序委派 |
 | **上下文管理** | token 估算 + 滚动摘要 + turn 级 JSONL | 80% 触发 / 50% 目标 |
 | **图状态持久化** | SQLite (langgraph-checkpoint-sqlite) | 崩溃后可按 thread_id 续跑 |
-| **桌面界面** | Vue 3 + Vite + Electron | 极简界面；本地 HTTP/NDJSON 通信 |
+| **桌面界面** | Vue 3 + Vite + Electron | 极简界面；本地 HTTP/NDJSON 通信；系统托盘 |
 | **本地 API** | Python 标准库 ThreadingHTTPServer | 流式对话、审批、历史、快捷报告 |
-| **系统托盘** | pystray + Pillow | CLI 模式后台运行 |
 | **知识库检索** | 自研 CJK bigram BM25 | 进程内、零依赖，Markdown 为事实源 |
 | **MCP 协议** | JSON-RPC 2.0 | 工具扩展 |
 | **威胁情报** | AlienVault OTX + NIST NVD | 免费 API |
@@ -567,7 +554,7 @@ curl http://127.0.0.1:8765/api
 - `GET /api/state` — 实时安全状态
 - `GET /api/agent/status` — Agent 就绪状态、LLM 可用性、会话 ID、摘要
 - `GET /api/settings/llm` / `POST /api/settings/llm` — 查看模型配置状态、写入 DeepSeek 或自定义端点参数（URL / API Key / 模型 / max_tokens / temperature / timeout）并热重载
-- `GET /api/conversations` / `POST /api/conversations/open` / `POST /api/conversations/new`
+- `GET /api/conversations` / `POST /api/conversations/open` / `POST /api/conversations/delete` / `POST /api/conversations/new`
 - `POST /api/chat` — 流式对话，返回 `application/x-ndjson`：
   `text` / `agent_start` / `agent_end` / `tool_start` / `tool_result` / `approval_request` / `error` / `done`
 - `POST /api/chat/approval` — 提交审批决策（默认拒绝，超时/取消均为拒绝）
@@ -611,7 +598,7 @@ pytest tests/ -v
 
 ## 🗺️ 路线图
 
-- [x] LangGraph 状态图编排 — 合并 CLI 与 GUI 两套手写 ReAct
+- [x] LangGraph 状态图编排 — 合并多套手写 ReAct 循环
 - [x] 多智能体重构 — 总控 + 病毒扫描 / 恶意进程检测 / 漏洞修复 / 安全隔离等 12 个专门子智能体
 - [x] 界面重构 — Vue 3 + Vite + Electron 取代 PyQt5；本地 HTTP/NDJSON API 同时服务 UI 与自动化
 - [x] 敏感工具人工审批闸门 — `interrupt()` + SQLite 检查点

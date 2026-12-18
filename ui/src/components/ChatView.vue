@@ -22,11 +22,14 @@ const pendingApproval = ref(null)
 const approvalBusy = ref(false)
 const historyOpen = ref(false)
 const conversations = ref([])
+const confirmDelete = ref(null)
+const deleting = ref(false)
 const menuOpen = ref(false)
 const menuWrap = ref(null)
 
 let nextId = 1
 let currentAgent = ''
+let activeConversationId = null
 
 function pushMessage(role, content = '') {
   const message = reactive({
@@ -64,7 +67,7 @@ function finishStream() {
   approvalBusy.value = false
 }
 
-function handleEvent(event, bubble) {
+function handleEvent(event, bubble, isChat = false) {
   switch (event.type) {
     case 'text':
       bubble.pending = false
@@ -95,6 +98,9 @@ function handleEvent(event, bubble) {
       break
     case 'done':
       bubble.pending = false
+      if (isChat && event.conversation_id) {
+        activeConversationId = event.conversation_id
+      }
       if (!bubble.content && !bubble.error) {
         messages.value = messages.value.filter((m) => m.id !== bubble.id)
       }
@@ -113,7 +119,9 @@ async function runStream(path, body) {
   const bubble = pushMessage('assistant', '')
   bubble.pending = true
   try {
-    await streamRequest(path, body, (event) => handleEvent(event, bubble))
+    await streamRequest(path, body, (event) =>
+      handleEvent(event, bubble, path === '/api/chat'),
+    )
     // 连接意外结束时兜底收尾
     if (streaming.value) {
       bubble.pending = false
@@ -201,6 +209,7 @@ async function openConversation(id) {
   try {
     await api.saveConversation().catch(() => null)
     const data = await api.openConversation(id)
+    activeConversationId = data.conversation_id || id
     messages.value = []
     for (const item of data.messages || []) {
       if (item.role !== 'user' && item.role !== 'assistant') continue
@@ -224,7 +233,35 @@ async function newChat() {
   messages.value = []
   pendingApproval.value = null
   historyOpen.value = false
+  activeConversationId = null
   nextTick(() => inputEl.value?.focus())
+}
+
+function askDelete(item) {
+  if (streaming.value) return
+  confirmDelete.value = item
+}
+
+async function doDelete() {
+  const item = confirmDelete.value
+  if (!item || deleting.value) return
+  deleting.value = true
+  try {
+    await api.deleteConversation(item.conversation_id)
+    conversations.value = conversations.value.filter(
+      (c) => c.conversation_id !== item.conversation_id,
+    )
+    if (activeConversationId === item.conversation_id) {
+      messages.value = []
+      activeConversationId = null
+    }
+  } catch (err) {
+    const bubble = pushMessage('assistant', err.message || '删除会话失败')
+    bubble.error = true
+  } finally {
+    deleting.value = false
+    confirmDelete.value = null
+  }
 }
 
 function onDocumentClick(event) {
@@ -339,15 +376,28 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
             </button>
           </div>
           <div class="drawer-list">
-            <button
+            <div
               v-for="item in conversations"
               :key="item.conversation_id"
-              class="history-item"
-              @click="openConversation(item.conversation_id)"
+              class="history-row"
             >
-              <span class="history-title">{{ item.title || '未命名' }}</span>
-              <span class="history-date">{{ formatDate(item.updated_at) }}</span>
-            </button>
+              <button
+                class="history-item"
+                @click="openConversation(item.conversation_id)"
+              >
+                <span class="history-title">{{ item.title || '未命名' }}</span>
+                <span class="history-date">{{ formatDate(item.updated_at) }}</span>
+              </button>
+              <button
+                class="history-delete"
+                aria-label="删除会话"
+                title="删除会话"
+                :disabled="streaming"
+                @click="askDelete(item)"
+              >
+                <Icon name="trash" :size="15" />
+              </button>
+            </div>
           </div>
         </aside>
       </div>
@@ -358,5 +408,20 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       :busy="approvalBusy"
       @decide="decideApproval"
     />
+
+    <div
+      v-if="confirmDelete"
+      class="modal-overlay confirm-overlay"
+      @click.self="confirmDelete = null"
+    >
+      <div class="approval confirm" role="dialog" aria-modal="true" aria-label="删除对话">
+        <div class="approval-title">删除对话</div>
+        <div class="confirm-name">{{ confirmDelete.title || '未命名' }}</div>
+        <div class="approval-actions">
+          <button class="btn" :disabled="deleting" @click="confirmDelete = null">取消</button>
+          <button class="btn danger" :disabled="deleting" @click="doDelete">删除</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

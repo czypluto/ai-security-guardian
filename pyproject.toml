@@ -14,7 +14,6 @@ packages = [
     { include = "pc_agent" },
 ]
 include = [
-    "agent_cli.py",
     "generate_integrity_manifest.py",
 ]
 
@@ -25,8 +24,7 @@ url = "https://pypi.tuna.tsinghua.edu.cn/simple/"
 priority = "primary"
 
 [tool.poetry.scripts]
-guardian = "agent_cli:main"
-guardian-cli = "agent_cli:main"
+guardian = "pc_agent.main:main"
 guardian-pc = "pc_agent.main:main"
 
 [tool.poetry.dependencies]
@@ -41,8 +39,7 @@ requests = ">=2.28.0"
 pywin32 = { version = ">=306", markers = "sys_platform == 'win32'" }
 
 # Agent 编排 (LangGraph 1.x LTS)
-# 放在核心组而非可选组: agent/core.py 本身就是图实现, CLI 与 GUI 都依赖它。
-# 核心组让 `--without tray` 安装即覆盖图代码。
+# 核心依赖：桌面端后端与本地 API 都依赖它。
 langgraph = "^1.2"
 # 桌面端持久化: 单文件 SQLite（不用 Postgres —— 桌面程序不该依赖数据库服务）
 langgraph-checkpoint-sqlite = "^3.1"
@@ -63,20 +60,8 @@ ruff = ">=0.6.0"
 
 # ── 可选依赖组 ──────────────────────────────────────────────
 
-[tool.poetry.group.tray]
-optional = true
-
-[tool.poetry.group.tray.dependencies]
-pystray = ">=0.19.0"
-pillow = ">=10.0.0"
-
-# 桌面界面已重构为 Vue 3 + Vite + Electron（位于 ui/，使用 npm 安装依赖）。
-# 不再需要 PyQt5 Python 依赖。
-
-# Poetry 2.x: extras 必须引用具体包名，不能引用组名
-# 注: [tool.poetry.extras] 已移除 —— Poetry 2.x 下无法引用可选组依赖，
-# 且项目各处均通过 `poetry install --with/--without <组>` 或 pip 安装可选依赖。
-# 如需"pip install 包[tray]" 式安装，后续再迁移到 [project.optional-dependencies]。
+# 桌面界面为 Vue 3 + Vite + Electron（位于 ui/，使用 npm 安装依赖）。
+# Python 侧仅作为桌面端本地后端运行，不再包含 CLI 或系统托盘依赖。
 
 [tool.poetry.urls]
 Homepage = "https://github.com/czypluto/ai-security-guardian"

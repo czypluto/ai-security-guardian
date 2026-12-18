@@ -19,7 +19,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool
 
-from .tools import ToolDef, ToolRegistry, schema_properties
+from .tool_registry import ToolDef, ToolRegistry, schema_properties
 
 
 def build_object_schema(parameters: dict) -> dict:

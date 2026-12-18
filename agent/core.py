@@ -9,7 +9,7 @@
     调用方去问人，然后用 ``Command(resume=...)`` 续跑
 
 对外契约（``run`` / ``run_stream`` / ``save_conversation`` / ``clear_conversation``
-/ ``summary``）与改造前**完全一致**，因此 ``agent_cli.py`` 的调用方式一行都不用改。
+/ ``summary``）保持稳定，桌面端通过本地 API 调用同一套实现。
 
 顺带修掉的两个旧问题：
   * 「本轮命中哪个技能」现在是**每轮 state**，不是常驻实例属性 —— 旧实现里
@@ -38,7 +38,8 @@ from .llm import LLMRouter
 from .mcp_client import MCPManager
 from .skill_loader import Skill, SkillManager
 from .subagents import resolve_subagents
-from .tools import ToolDef, ToolRegistry, create_tool_registry
+from .tool_registry import ToolDef, ToolRegistry
+from .tools import create_tool_registry
 from .transcript import TranscriptStore
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ class AgentCore:
         # Skills: auto-load from skills/ directories
         self.skills = SkillManager(config.skill_dirs)
         self.skills.load_all()
-        # 兼容保留的旧属性名（agent_cli 的 banner 会读）；真正的「本轮技能」
+        # 兼容保留的旧属性名（summary 会读）；真正的「本轮技能」
         # 在图的 state 里，见 graph.GuardianState.active_skill
         self._active_skill: Optional[Skill] = None
         self._last_active_skill: Optional[str] = None
@@ -225,7 +226,7 @@ class AgentCore:
                    ephemeral: bool = False) -> Generator[dict, None, None]:
         """跑一轮，产出 `{type: text|tool_start|tool_result|error}` 事件。
 
-        事件格式与改造前完全一致，所以 `agent_cli.display_stream` 无需改动。
+        事件格式与改造前完全一致，桌面端通过 NDJSON 透传这些事件。
 
         中断控制流：`graph.stream` 遇到 `interrupt()` 时本次迭代就结束了，
         于是在这里问用户，再用 `Command(resume=...)` **新开一次** stream。
@@ -389,6 +390,30 @@ class AgentCore:
         ]
         return messages
 
+    def delete_conversation(self, conversation_id: str) -> bool:
+        """永久删除一个历史会话（索引 + transcript + 当前线程重置）。"""
+        meta = self.conversations.get(conversation_id)
+        try:
+            removed_transcript = self.transcripts.delete(conversation_id)
+        except ValueError as e:
+            raise KeyError(str(e)) from e
+        removed_index = self.conversations.delete(conversation_id)
+        if not (removed_transcript or removed_index):
+            raise KeyError(f"未知会话: {conversation_id}")
+
+        if conversation_id == self._conversation_id:
+            self.clear_conversation()
+
+        thread_id = meta.thread_id if meta else f"guardian-{conversation_id}"
+        try:
+            checkpointer = getattr(self._graph, "checkpointer", None)
+            deleter = getattr(checkpointer, "delete_thread", None)
+            if callable(deleter):
+                deleter(thread_id)
+        except Exception as e:  # noqa: BLE001 - checkpoint 清理失败不影响删除结果
+            logger.debug("删除 checkpoint 失败(%s)", e)
+        return True
+
     @property
     def conversation_id(self) -> Optional[str]:
         return self._conversation_id
@@ -413,7 +438,7 @@ class AgentCore:
         try:
             answer = input("  \033[33m允许执行? (y/N): \033[0m").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            answer = "n"   # 与 agent_cli._confirm_and_save 的既有兜底风格一致
+            answer = "n"   # 无交互输入时 fail-closed
 
         approved = answer in ("y", "yes")
         return {"approved": approved, "reason": "cli_user" if approved else "cli_denied"}

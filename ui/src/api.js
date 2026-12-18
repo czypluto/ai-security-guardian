@@ -29,6 +29,8 @@ export const api = {
   conversations: () => requestJson('/api/conversations').then((r) => r.conversations || []),
   openConversation: (conversation_id) =>
     requestJson('/api/conversations/open', { method: 'POST', body: { conversation_id } }),
+  deleteConversation: (conversation_id) =>
+    requestJson('/api/conversations/delete', { method: 'POST', body: { conversation_id } }),
   newConversation: (save = true) =>
     requestJson('/api/conversations/new', { method: 'POST', body: { save } }),
   saveConversation: () =>

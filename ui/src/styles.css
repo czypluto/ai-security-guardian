@@ -672,6 +672,34 @@ main {
   opacity: 0.88;
 }
 
+.btn.danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger);
+  opacity: 0.88;
+}
+
+.confirm-overlay {
+  z-index: 60;
+}
+
+.approval.confirm {
+  width: min(320px, calc(100vw - 40px));
+}
+
+.confirm-name {
+  margin: 8px 0 14px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- History drawer ---- */
 
 .drawer-overlay {
@@ -713,7 +741,15 @@ main {
   gap: 2px;
 }
 
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .history-item {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -725,6 +761,31 @@ main {
 }
 
 .history-item:hover {
+  background: var(--hover);
+}
+
+.history-delete {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.45;
+}
+
+.history-row:hover .history-delete,
+.history-delete:focus-visible {
+  opacity: 1;
+}
+
+.history-delete:hover:not(:disabled) {
+  color: var(--danger);
   background: var(--hover);
 }
 

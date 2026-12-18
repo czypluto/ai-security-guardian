@@ -156,6 +156,15 @@ class ConversationIndex:
             self._save()
             return meta
 
+    def delete(self, conversation_id: str) -> bool:
+        """移除会话索引条目。返回是否存在并被删除。"""
+        with self._lock:
+            self._load()
+            existed = self._items.pop(conversation_id, None) is not None
+            if existed:
+                self._save()
+            return existed
+
 
 def title_from_messages(messages: List[Any]) -> str:
     """取第一条用户消息做标题。"""

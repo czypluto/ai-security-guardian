@@ -1,5 +1,5 @@
 // Electron 主进程：
-// 1. 若已有外部后端（python pc_agent/main.py --gui 通过 GUARDIAN_API_URL 传入），直接连接；
+// 1. 若已有外部后端（python pc_agent/main.py 通过 GUARDIAN_API_URL 传入），直接连接；
 // 2. 否则自己是后端宿主：启动 `python pc_agent/main.py --api-server --api-port <free>`，
 //    健康检查通过后打开窗口，退出时结束后端子进程。
 // 3. 关闭窗口默认隐藏到系统托盘（后台继续监控），通过托盘菜单退出。

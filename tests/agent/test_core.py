@@ -548,3 +548,37 @@ def test_mcp_tool_handler_accepts_model_arguments():
     assert parsed == {"ok": True}
     fake_mcp.call_tool.assert_called_once_with("mcp_echo", {"query": "hello"})
 
+
+
+def test_delete_conversation_removes_index_transcript_and_resets_active(tmp_path):
+    config = AgentConfig(
+        providers=[],
+        max_iterations=5,
+        stream_output=False,
+        mcp_servers=[],
+        skill_dirs=[],
+        knowledge_base_enabled=False,
+        checkpoint_backend="memory",
+        transcript_dir=str(tmp_path / "transcripts"),
+        conversation_index_dir=str(tmp_path / "conversations"),
+    )
+    agent = AgentCore(config)
+    cid = agent.conversation_id
+    agent.transcripts.append_turn(cid, "t-1", [
+        HumanMessage(content="检查防火墙"),
+        AIMessage(content="防火墙已开启"),
+    ])
+    agent.conversations.create(
+        cid, agent._thread_id, title="检查防火墙",
+        transcript_path=agent.transcripts.path_for(cid),
+    )
+    assert [c["conversation_id"] for c in agent.list_conversations()] == [cid]
+
+    assert agent.delete_conversation(cid) is True
+    assert agent.list_conversations() == []
+    assert agent.transcripts.load_turns(cid) == []
+    assert agent.conversation_id != cid, "删除当前会话后应切换新 thread"
+
+    import pytest
+    with pytest.raises(KeyError):
+        agent.delete_conversation("conv-missing")

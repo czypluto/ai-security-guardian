@@ -156,30 +156,18 @@ class AgentConfig:
         llm_cfg = cfg.get("llm", {})
 
         # LLM providers —— DeepSeek 预设 + 用户自定义（任意 OpenAI 兼容端点）。
-        # priority 决定 LLMRouter 的尝试顺序（数字小的先试），两者都配置时
-        # 自动按 priority 故障转移。
-        presets = {
-            "deepseek": {
-                "base_url": "https://api.deepseek.com/v1",
-                "model": "deepseek-chat",
-                "priority": 0,
-            },
-            "custom": {
-                "base_url": "",
-                "model": "",
-                "priority": 1,
-            },
-        }
+        # 供应商元数据集中在 agent/providers.py，避免多处重复维护。
+        from .providers import PROVIDERS
 
-        for name, preset in presets.items():
+        for name, spec in PROVIDERS.items():
             pcfg = llm_cfg.get(name) or {}
             if not isinstance(pcfg, dict) or not pcfg.get("enabled"):
                 continue
             api_key = cls._resolve_env(pcfg.get("api_key", ""))
             if not api_key or _is_placeholder_key(api_key):
                 continue
-            base_url = str(pcfg.get("base_url") or preset["base_url"] or "").strip()
-            model = str(pcfg.get("model") or preset["model"] or "").strip()
+            base_url = str(pcfg.get("base_url") or spec.default_base_url or "").strip()
+            model = str(pcfg.get("model") or spec.default_model or "").strip()
             if not base_url or not model:
                 # 自定义 provider 必须显式提供 base_url 和 model
                 continue
@@ -188,10 +176,10 @@ class AgentConfig:
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
-                max_tokens=int(pcfg.get("max_tokens", 1024)),
-                temperature=float(pcfg.get("temperature", 0.7)),
-                timeout=int(pcfg.get("timeout", 30)),
-                priority=int(pcfg.get("priority", preset["priority"])),
+                max_tokens=int(pcfg.get("max_tokens", spec.max_tokens)),
+                temperature=float(pcfg.get("temperature", spec.temperature)),
+                timeout=int(pcfg.get("timeout", spec.timeout)),
+                priority=int(pcfg.get("priority", spec.priority)),
             ))
 
         # MCP servers

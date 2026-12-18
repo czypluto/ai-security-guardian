@@ -78,3 +78,27 @@ def test_corrupt_line_is_skipped(tmp_path):
     turns = store.load_turns("conv-1")
     assert len(turns) == 1
     assert turns[0]["turn_id"] == "t-1"
+
+
+def test_delete_removes_file_and_cache(tmp_path):
+    store = TranscriptStore(str(tmp_path))
+    store.append_turn("conv-1", "t-1", _turn("防火墙"))
+    store.append_turn("conv-1", "t-2", _turn("端口"))
+    assert store.search("conv-1", "防火墙")
+    assert (tmp_path / "conv-1.jsonl").is_file()
+
+    assert store.delete("conv-1") is True
+    assert store.delete("conv-1") is False
+    assert not (tmp_path / "conv-1.jsonl").exists()
+    assert store.load_turns("conv-1") == []
+    assert "conv-1" not in store.list_conversation_ids()
+
+
+def test_delete_invalid_id_rejected(tmp_path):
+    store = TranscriptStore(str(tmp_path))
+    try:
+        store.delete("../escape")
+    except ValueError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("非法 conversation_id 应被拒绝")

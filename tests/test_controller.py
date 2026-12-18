@@ -19,14 +19,13 @@ class TestSecurityLevelCalculation:
 
     def setup_method(self):
         """创建一个最小化的 controller (不启动任何模块)"""
-        with patch('main.AIStatusTracker'), \
-             patch('main.SecurityMonitor'), \
-             patch('main.NetworkMonitor'), \
-             patch('main.ProcessMonitor'), \
-             patch('main.FirewallChecker'), \
-             patch('main.MultiLLMClient'), \
-             patch('main.setup_logging', return_value=MagicMock()), \
-             patch('main.HAS_TRAY', False), \
+        with patch('pc_agent.controller.AIStatusTracker'), \
+             patch('pc_agent.controller.SecurityMonitor'), \
+             patch('pc_agent.controller.NetworkMonitor'), \
+             patch('pc_agent.controller.ProcessMonitor'), \
+             patch('pc_agent.controller.FirewallChecker'), \
+             patch('pc_agent.controller.MultiLLMClient'), \
+             patch('pc_agent.controller.setup_logging', return_value=MagicMock()), \
              patch('main.HAS_GUI', False), \
              patch('builtins.open', create=True), \
              patch('yaml.safe_load', return_value={
@@ -37,7 +36,6 @@ class TestSecurityLevelCalculation:
                      'firewall': {},
                  },
                  'ai': {'enabled': False},
-                 'system_tray': {'enabled': False},
                  'llm': {'enabled': False},
                  'logging': {'level': 'WARNING'},
              }):
@@ -62,5 +60,4 @@ def test_missing_config_uses_defaults(tmp_path):
     controller = object.__new__(GuardianController)
     cfg = controller._load_config(str(tmp_path / "missing.yaml"))
     assert cfg["security"]["scan_interval"] == 5
-    assert cfg["system_tray"]["enabled"] is False
     assert cfg["logging"]["file"] == "guardian.log"

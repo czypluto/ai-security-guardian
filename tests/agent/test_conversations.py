@@ -59,3 +59,18 @@ def test_title_from_messages():
         HumanMessage(content="  多行\n问题  "),
     ]) == "多行 问题"
     assert title_from_messages([]) == ""
+
+
+def test_delete_removes_entry_and_persists(tmp_path):
+    index = ConversationIndex(str(tmp_path))
+    index.create("conv-1", "guardian-conv-1", title="待删除")
+    index.create("conv-2", "guardian-conv-2", title="保留")
+
+    assert index.delete("conv-1") is True
+    assert index.delete("conv-1") is False
+    assert index.get("conv-1") is None
+    assert [m.conversation_id for m in index.list()] == ["conv-2"]
+    # 重新加载仍然是删除后的状态
+    reloaded = ConversationIndex(str(tmp_path))
+    assert reloaded.get("conv-1") is None
+    assert reloaded.get("conv-2") is not None

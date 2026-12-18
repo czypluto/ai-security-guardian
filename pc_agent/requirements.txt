@@ -12,10 +12,6 @@ pywin32>=306
 # 日志
 colorlog>=6.7.0
 
-# 系统托盘 (可选)
-pystray>=0.19.0
-pillow>=10.0.0
-
 # Agent 编排 (LangGraph 1.x)
 langgraph>=1.2
 langgraph-checkpoint-sqlite>=3.1

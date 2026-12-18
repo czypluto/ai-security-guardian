@@ -6,9 +6,7 @@
 #
 # 因此：新增依赖时手工补一行即可，不必与 poetry.lock 逐版本对齐。
 colorlog==6.10.1
-pillow==12.2.0
 psutil==7.2.2
-pystray==0.19.5
 pytest==8.4.2
 pytest-mock==3.15.1
 pytest-timeout==2.4.0
