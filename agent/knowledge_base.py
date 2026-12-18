@@ -106,7 +106,7 @@ class ConversationStore:
                 lines.append(content)
                 lines.append("")
             elif role in ("ai", "assistant", "bot", "model"):
-                lines.append("**安小盾**:")
+                lines.append("**Assistant**:")
                 lines.append(content)
                 lines.append("")
             elif role == "system":
@@ -412,7 +412,7 @@ class KnowledgeBase:
                                      "content": "\n".join(current_content).strip()})
                 current_role = "user"
                 current_content = []
-            elif line.startswith("**安小盾**:"):
+            elif line.startswith("**Assistant**:"):
                 if current_role and current_content:
                     messages.append({"role": current_role,
                                      "content": "\n".join(current_content).strip()})

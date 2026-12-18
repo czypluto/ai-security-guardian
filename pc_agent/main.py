@@ -8,12 +8,14 @@ AI Network Security Guardian - Main Entry Point
  2. 检测网络威胁
  3. 扫描可疑进程
  4. 检查防火墙/杀毒状态
- 5. 将状态推送到 ESP32 设备
+ 5. 在桌面 GUI / 系统托盘中展示状态
 """
 
 import argparse
 import logging
+import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -32,8 +34,6 @@ import yaml
 # `pc_agent.ai_status` 会成为两个不同的模块对象，跨模块 isinstance 会莫名失败。
 if __package__:
     from .ai_status import AIStatusTracker
-    from .character_manager import CharacterManager
-    from .device_bridge import DeviceBridge
     from .firewall_checker import FirewallChecker
     from .llm_client import MultiLLMClient, Provider
     from .network_monitor import NetworkMonitor
@@ -41,8 +41,6 @@ if __package__:
     from .security_monitor import SecurityMonitor
 else:
     from ai_status import AIStatusTracker
-    from character_manager import CharacterManager
-    from device_bridge import DeviceBridge
     from firewall_checker import FirewallChecker
     from llm_client import MultiLLMClient, Provider
     from network_monitor import NetworkMonitor
@@ -63,14 +61,67 @@ try:
 except ImportError:
     HAS_TRAY = False
 
-try:
-    if __package__:
-        from .desktop_gui import HAS_PYQT5, run_gui
-    else:
-        from desktop_gui import HAS_PYQT5, run_gui
-    HAS_GUI = HAS_PYQT5
-except ImportError:
-    HAS_GUI = False
+
+# ---- Electron 桌面界面（Vue 3 + Vite，位于 ui/）----
+
+_UI_DIR = Path(__file__).parent.parent / "ui"
+
+
+def _electron_command() -> list[str] | None:
+    """定位 Electron 启动命令（支持 Electron 45 的按需下载布局）。"""
+    exe = "electron.exe" if sys.platform == "win32" else "electron"
+    dist_exe = _UI_DIR / "node_modules" / "electron" / "dist" / exe
+    if dist_exe.is_file():
+        return [str(dist_exe)]
+    cli = _UI_DIR / "node_modules" / "electron" / "cli.js"
+    if cli.is_file():
+        import shutil
+        node = shutil.which("node") or "node"
+        return [node, str(cli)]
+    return None
+
+
+def _has_ui_build() -> bool:
+    return (_UI_DIR / "dist" / "index.html").is_file()
+
+
+HAS_GUI = _electron_command() is not None
+
+
+def run_gui(controller, logger: logging.Logger = None) -> int:
+    """启动本地 API 后端并用 Electron 打开桌面界面（阻塞到窗口退出）。
+
+    ``python pc_agent/main.py --gui`` 走这里：Python 侧已经启动了监控线程，
+    只需起 HTTP 后端并通过 ``GUARDIAN_API_URL`` 告诉 Electron 连接地址。
+    """
+    from pc_agent.api_server import GuardianAPIServer, GuardianBridge
+
+    logger = logger or logging.getLogger(__name__)
+    electron_cmd = _electron_command()
+    if not electron_cmd:
+        logger.error("前端未安装：请在 ui 目录执行 npm install && npm run build")
+        return 1
+    if not _has_ui_build():
+        logger.error("前端未构建：请在 ui 目录执行 npm run build（开发模式：npm run dev）")
+        return 1
+
+    bridge = GuardianBridge(controller, logger)
+    bridge.warm_up()
+    server = GuardianAPIServer(bridge, host="127.0.0.1", port=0).start()
+    env = os.environ.copy()
+    env["GUARDIAN_API_URL"] = server.url
+    try:
+        proc = subprocess.Popen(
+            [*electron_cmd, str(_UI_DIR)],
+            cwd=str(_UI_DIR.parent),
+            env=env,
+        )
+        return int(proc.wait())
+    except Exception as e:  # noqa: BLE001
+        logger.error("启动桌面界面失败: %s", e)
+        return 1
+    finally:
+        server.stop()
 
 # 日志
 def setup_logging(config: dict):
@@ -151,7 +202,7 @@ class GuardianController:
         self.running = False
         self.state_lock = threading.Lock()
 
-        # 全局状态 (推送到 ESP32)
+        # 全局状态 (供桌面 GUI / 系统托盘读取)
         self.state = {
             'ai_status': 'idle',
             'ai_task': '',
@@ -172,7 +223,6 @@ class GuardianController:
         }
 
         # 初始化模块
-        self.device = DeviceBridge(self.config.get('device', {}), self.logger)
         self.ai_tracker = AIStatusTracker(self.config.get('ai', {}), self.logger)
         self.security = SecurityMonitor(self.config.get('security', {}), self.logger)
         self.network = NetworkMonitor(self.config.get('security', {}).get('network', {}), self.logger)
@@ -183,24 +233,43 @@ class GuardianController:
         self.llm = self._init_llm_client()
         self.logger.info(f"🤖 LLM: {self.llm.available_count} 个模型可用")
 
-        # 二次元角色管理器 (LLM 驱动)
-        self.character = CharacterManager(self.logger, llm_client=self.llm)
-        char_cfg = self.config.get('character', {})
-        if char_cfg.get('config_file'):
-            self.character.load_character(char_cfg['config_file'])
-        self._last_sec_level = 'safe'
-        self._startup_phase = True
-
         self.tray = None
         if HAS_TRAY and self.config.get('system_tray', {}).get('enabled', False):
             self.tray = SystemTrayApp(self, self.logger)
 
     def _load_config(self, config_path: str = None) -> dict:
-        """加载配置文件"""
+        """加载配置文件；缺失/为空/YAML 错误时退回代码内默认值。"""
         if config_path is None:
             config_path = Path(__file__).parent / 'config.yaml'
-        with open(config_path, 'r', encoding='utf-8') as f:
-            return yaml.safe_load(f)
+        try:
+            with open(config_path, 'r', encoding='utf-8') as f:
+                cfg = yaml.safe_load(f) or {}
+        except FileNotFoundError:
+            cfg = {}
+        except (OSError, yaml.YAMLError) as e:
+            logging.getLogger('Guardian').warning("配置文件读取失败(%s)，使用默认配置", e)
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        defaults = {
+            'security': {
+                'scan_interval': 5,
+                'network': {},
+                'process': {'cpu_threshold': 80, 'mem_threshold': 80},
+                'firewall': {},
+            },
+            'ai': {'enabled': True, 'heartbeat_interval': 2},
+            'system_tray': {'enabled': False},
+            'llm': {'enabled': True},
+            'logging': {
+                'level': 'INFO', 'file': 'guardian.log',
+                'max_size_mb': 10, 'backup_count': 3,
+            },
+        }
+        for key, value in defaults.items():
+            if not isinstance(cfg.get(key), dict):
+                cfg[key] = value
+        return cfg
 
     def _init_llm_client(self) -> MultiLLMClient:
         """初始化多模型 LLM 客户端 (使用 agent/llm.py 的 LLMRouter)"""
@@ -287,10 +356,6 @@ class GuardianController:
         # ---- 启动前自审计 — 先保证自己没被篡改，再保护别人 ----
         self._run_startup_integrity_check()
 
-        # 连接设备
-        if not self.device.connect():
-            self.logger.warning("⚠️  设备未连接，将使用桌面 GUI 监控")
-
         # 启动安全扫描线程
         self._start_thread(self._scan_loop, "SecurityScanner")
 
@@ -302,18 +367,13 @@ class GuardianController:
         if self.tray:
             self._start_thread(self.tray.run, "SystemTray")
 
-        # 初始状态推送
-        self._push_state()
-
         self.logger.info("✅ 所有模块启动完成")
-        self.logger.info("📟 查看 ESP32 屏幕确认连接状态")
 
     def stop(self):
         """停止所有模块"""
         self.running = False
         self.logger.info("正在关闭所有模块...")
 
-        self.device.disconnect()
         if self.tray:
             self.tray.stop()
 
@@ -432,28 +492,21 @@ class GuardianController:
                         'messages': messages[-5:],  # 最多 5 条
                     })
 
-                # 推送状态
-                self._push_state()
+                # LLM 安全分析 (有威胁时，仅记录日志)
+                if sec_level in ('warning', 'danger') and self.llm.available_count > 0:
+                    try:
+                        with self.state_lock:
+                            state_copy = self.state.copy()
+                        llm_analysis = self.llm.analyze_security_event(state_copy)
+                        if llm_analysis:
+                            self.logger.info(f"🧠 LLM分析: {llm_analysis}")
+                    except Exception as e:
+                        self.logger.debug(f"LLM 安全分析失败: {e}")
 
-                # 推送角色表情和台词
-                self._push_character_commands(sec_level)
-
-                # LLM 安全分析 (有威胁时)
-                if sec_level in ('warning', 'danger') and self.character.is_llm_available:
-                    llm_analysis = self.character.analyze_security_with_llm(
-                        self.state
-                    )
-                    if llm_analysis:
-                        self.logger.info(f"🧠 LLM分析: {llm_analysis}")
-                        self.device.send_command({
-                            "cmd": "say",
-                            "text": llm_analysis[:40],
-                        })
-
-                # 如果是危险状态，额外通知
+                # 如果是危险状态，额外记录告警
                 if sec_level == 'danger':
-                    self.device.send_alert(
-                        f"安全威胁: {threats[-1] if threats else '未知威胁'}"
+                    self.logger.warning(
+                        f"🚨 安全威胁: {threats[-1] if threats else '未知威胁'}"
                     )
 
             except Exception as e:
@@ -477,8 +530,6 @@ class GuardianController:
                     self.state['ai_status'] = status.get('status', 'idle')
                     self.state['ai_task'] = status.get('task', '')
                     self.state['ai_progress'] = status.get('progress', 0)
-
-                self._push_state()
             except Exception as e:
                 self.logger.debug(f"AI 状态获取失败: {e}")
 
@@ -496,47 +547,6 @@ class GuardianController:
         if len(threats) >= 1 or suspicious_ips >= 2 or suspicious_procs >= 1:
             return 'warning'
         return 'safe'
-
-    def _push_character_commands(self, sec_level: str):
-        """推送角色表情和台词到设备"""
-        try:
-            # 安全等级变化时触发角色反应
-            trigger = 'auto'
-            if self._startup_phase:
-                trigger = 'startup'
-                self._startup_phase = False
-            elif sec_level == 'danger' and self._last_sec_level != 'danger':
-                trigger = 'threat'
-            elif sec_level == 'safe' and self._last_sec_level == 'danger':
-                trigger = 'cleared'
-
-            self._last_sec_level = sec_level
-
-            # 生成角色指令
-            with self.state_lock:
-                state_copy = self.state.copy()
-
-            commands = self.character.generate_device_commands(state_copy)
-
-            # 特殊触发
-            if trigger == 'startup':
-                commands = self.character.force_greeting()
-            elif trigger == 'threat':
-                threat_msg = state_copy.get('last_threat', '检测到威胁')
-                commands = self.character.force_alert(threat_msg)
-
-            # 发送指令
-            for cmd in commands:
-                self.device.send_command(cmd)
-
-        except Exception as e:
-            self.logger.debug(f"角色指令发送失败: {e}")
-
-    def _push_state(self):
-        """推送状态到设备"""
-        with self.state_lock:
-            state_copy = self.state.copy()
-        self.device.send_update(state_copy)
 
     def _run_startup_integrity_check(self):
         """
@@ -654,21 +664,23 @@ def main():
   python main.py                    # 默认启动
   python main.py --config my.yaml   # 使用自定义配置
   python main.py --no-tray          # 不启动系统托盘
-  python main.py --no-device        # 不连接 ESP32
+  python main.py --gui              # 启动 Electron 桌面界面 (Vue 3)
+  python main.py --api-server       # 仅启动本地 HTTP API（供界面/自动化调用）
         """
     )
     parser.add_argument('--config', '-c', help='配置文件路径', default=None)
     parser.add_argument('--no-tray', action='store_true', help='禁用系统托盘')
-    parser.add_argument('--no-device', action='store_true', help='禁用设备连接')
-    parser.add_argument('--gui', action='store_true', help='启动桌面 GUI (PyQt5)')
+    parser.add_argument('--gui', action='store_true', help='启动 Electron 桌面界面 (Vue 3)')
+    parser.add_argument('--api-server', action='store_true',
+                        help='仅启动本地 HTTP API 后端（NDJSON 流式对话）')
+    parser.add_argument('--api-port', type=int, default=8765,
+                        help='--api-server 监听端口（默认 8765；0 表示自动选择）')
     args = parser.parse_args()
 
     controller = GuardianController(config_path=args.config)
 
     if args.no_tray:
-        controller.config['system_tray']['enabled'] = False
-    if args.no_device:
-        controller.config['device']['mode'] = 'none'
+        controller.config.setdefault('system_tray', {})['enabled'] = False
 
     # 管理员权限检查
     check_admin_privileges(controller.logger)
@@ -687,12 +699,42 @@ def main():
         print()
         sys.exit(2)
 
-    # GUI 模式 — 统一单体应用，关闭 pystray
+    # 仅本地 HTTP API（Electron 直接调用 / 自动化 / 无头调试）
+    if args.api_server:
+        from pc_agent.api_server import GuardianAPIServer, GuardianBridge
+
+        controller.config.setdefault('system_tray', {})['enabled'] = False
+        controller.tray = None
+        controller.start_monitors()
+        bridge = GuardianBridge(controller, controller.logger, config_path=args.config)
+        bridge.warm_up()
+        server = GuardianAPIServer(bridge, host="127.0.0.1", port=args.api_port).start()
+        print(f"GUARDIAN_API_LISTENING {server.url}", flush=True)
+
+        stop_event = threading.Event()
+
+        def _handle_signal(sig, frame):
+            stop_event.set()
+
+        signal.signal(signal.SIGINT, _handle_signal)
+        signal.signal(signal.SIGTERM, _handle_signal)
+        try:
+            while not stop_event.is_set():
+                time.sleep(0.5)
+        finally:
+            server.stop()
+            controller.stop()
+        return
+
+    # GUI 模式 — Electron 桌面界面（Vue 3 + Vite）
     if args.gui:
         if not HAS_GUI:
-            print("❌ PyQt5 未安装。请运行: pip install PyQt5")
+            print("❌ 前端未安装。请在 ui 目录运行: npm install && npm run build")
             sys.exit(1)
-        controller.config['system_tray']['enabled'] = False
+        if not _has_ui_build():
+            print("❌ 前端未构建。请在 ui 目录运行: npm run build（开发模式: npm run dev）")
+            sys.exit(1)
+        controller.config.setdefault('system_tray', {})['enabled'] = False
         controller.tray = None
         controller.start_monitors()
         exit_code = run_gui(controller, controller.logger)

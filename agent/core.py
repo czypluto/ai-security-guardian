@@ -1,9 +1,10 @@
-"""Agent Core —— 基于 LangGraph 状态图的 agent 编排。
+"""Agent Core —— 基于 LangGraph 状态图的多智能体编排。
 
-这里曾经是一个手写的 ``while`` ReAct 循环。循环现在搬进了 ``agent/graph.py``
-的状态图，``AgentCore`` 退化成「装配 + 翻译」的薄壳：
+这里是「总控 (supervisor) + 专门子智能体」的装配层。``AgentCore`` 是
+「装配 + 翻译」的薄壳：
 
-  * **装配**：LLMRouter / ToolRegistry / MCP / Skills / KB -> 一张编译好的图
+  * **装配**：LLMRouter / ToolRegistry / MCP / Skills / KB -> 一张编译好的多智能体图
+    （子智能体分工见 ``agent/subagents.py``）
   * **翻译**：把图产出的 custom 事件原样吐出；遇到 ``interrupt()`` 就交给
     调用方去问人，然后用 ``Command(resume=...)`` 续跑
 
@@ -36,6 +37,7 @@ from .graph_model import LLMUnavailableError, build_chat_model
 from .llm import LLMRouter
 from .mcp_client import MCPManager
 from .skill_loader import Skill, SkillManager
+from .subagents import resolve_subagents
 from .tools import ToolDef, ToolRegistry, create_tool_registry
 from .transcript import TranscriptStore
 
@@ -46,7 +48,7 @@ logger = logging.getLogger("Guardian.Agent")
 
 
 class AgentCore:
-    """ReAct agent: Think -> Act -> Observe -> Repeat（由状态图驱动）。
+    """多智能体 security agent（由 LangGraph 状态图驱动）。
 
     装配关系::
 
@@ -54,11 +56,13 @@ class AgentCore:
           |
         Tool Registry（内置 + MCP 发现 + 技能）
           |
-        agent/graph.py 的状态图
-          +-- prepare   技能匹配 + KB 检索
-          +-- agent     组装提示词 -> 调模型
-          +-- approval  interrupt() 等人工批准（仅敏感工具）
-          +-- tools     执行（永不重放，副作用恰好一次）
+        agent/graph.py 的多智能体状态图
+          +-- supervisor  总控：决定委派给哪个子智能体 / 汇总终局
+          +-- dispatch    把 delegate_to_* 调用转成子智能体任务
+          +-- <subagent>  各自领域 ReAct 循环（只绑定自己的工具）
+          +-- approval    interrupt() 等人工批准（仅敏感工具）
+          +-- tools       执行（永不重放，副作用恰好一次）
+          +-- finish_subagent  子智能体报告回填总控
     """
 
     def __init__(self, config: AgentConfig, tool_registry: ToolRegistry = None,
@@ -141,14 +145,11 @@ class AgentCore:
             return {"result": result_json}
 
     def _build_system_prompt(self, kb_context: str = "") -> str:
-        """兼容保留 —— 实际拼装在 graph 的 agent 节点里（同一份实现）。
-
-        工具描述由 `bind_tools` 注入，所以这里能看到的工具名来自 config 的
-        默认系统提示词。
-        """
+        """兼容保留 —— 实际拼装在 graph 的 supervisor 节点里（同一份实现）。"""
         return build_system_prompt(
             self.config, self.skills,
             {"kb_context": kb_context, "active_skill": None},
+            subagents=self.subagents,
         )
 
     # ---- 历史回查工具 ----
@@ -473,7 +474,13 @@ class AgentCore:
     def skill_count(self) -> int:
         return len(self.skills.list_all())
 
+    @property
+    def subagents(self):
+        """按当前工具注册表解析出的子智能体列表（含动态 MCP 工具组）。"""
+        return resolve_subagents(self.tools)
+
     def summary(self) -> dict:
+        subagents = self.subagents
         result = {
             "model": self.active_model,
             "builtin_tools": len(self.tools.list_all()) - self.mcp.total_tools,
@@ -483,5 +490,7 @@ class AgentCore:
             "skills_active": self._last_active_skill,
             "kb_chunks": self.kb.get_stats()["bm25_chunks"] if self.kb else 0,
             "kb_convs": self.kb.conversation_count if self.kb else 0,
+            "subagents": len(subagents),
+            "subagent_names": [sa.name for sa in subagents],
         }
         return result

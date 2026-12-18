@@ -20,7 +20,6 @@ from .defender_tools import (
     nvd_cve_search,
 )
 from .download_scanner import scan_download_handler, scan_file_handler
-from .esp32_isolation import FirewallRuleManager, run_isolation_audit
 from .installer import install_skill, list_installed_skills, recommend_mcp_server
 from .otx_tools import threat_check_domain, threat_check_hash, threat_check_ip, threat_pulse_search
 from .sandbox import get_sandbox
@@ -734,36 +733,6 @@ def create_tool_registry() -> ToolRegistry:
                     "first with: python agent/self_audit.py --generate-manifest",
         parameters={},
         handler=run_file_verification,
-    ))
-
-    # ---- ESP32 Network Isolation ----
-
-    registry.register(ToolDef(
-        name="esp32_isolation_audit",
-        description="Audit ESP32 network isolation. Checks: firmware WiFi/OTA "
-                    "status, Windows Firewall rules, DeviceBridge serial mode, "
-                    "and firmware integrity. The ESP32 should be a DISPLAY-ONLY "
-                    "device — it must never reach the internet. Returns "
-                    "isolation status (SECURE/VULNERABLE) and recommendations.",
-        parameters={},
-        handler=run_isolation_audit,
-    ))
-
-    registry.register(ToolDef(
-        name="esp32_generate_firewall_rules",
-        description="Generate a Windows Firewall PowerShell script to block "
-                    "the guardian Python process on C2/backdoor ports and "
-                    "all inbound connections. DOES NOT execute — returns "
-                    "the script path for manual review and execution as "
-                    "Administrator.",
-        parameters={},
-        handler=lambda: {
-            "script_path": str(
-                __import__("pathlib").Path(__file__).parent.parent / "firewall_isolation.ps1"
-            ),
-            "message": "Run as Administrator: powershell -File firewall_isolation.ps1",
-            "script_content": FirewallRuleManager.generate_rules_script(),
-        },
     ))
 
     # ---- Download Pre-Scan (v3.3) ----

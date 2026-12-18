@@ -344,7 +344,7 @@ COMMON_PACKAGES = [
     "@modelcontextprotocol/server-brave-search",
     "@modelcontextprotocol/server-fetch",
     "chromadb", "sentence-transformers", "psutil", "pyqt5",
-    "pyserial", "pyyaml", "requests", "flask", "numpy",
+    "pyyaml", "requests", "flask", "numpy",
     "pandas", "pytest", "fastapi", "uvicorn",
 ]
 

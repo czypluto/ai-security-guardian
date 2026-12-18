@@ -65,6 +65,8 @@ class LLMRouter:
             errors.append(f"{provider.name}: {response.get('_error', 'unknown')}")
             self._mark_offline(provider, 30)
 
+        if not errors:
+            errors.append("未配置可用的 LLM 服务（请检查 config.yaml 中的 API Key）")
         return {"_ok": False, "_error": "; ".join(errors),
                 "choices": [{"message": {"content": f"[All LLMs unavailable: {errors}]"}}]}
 

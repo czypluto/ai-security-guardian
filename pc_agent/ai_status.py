@@ -12,7 +12,7 @@ from typing import Dict
 
 
 class AIStatusTracker:
-    """追踪 AI 助手状态并推送到设备"""
+    """追踪 AI 助手状态，供桌面 GUI / 系统托盘展示"""
 
     def __init__(self, config: dict, logger: logging.Logger):
         self.config = config

@@ -9,6 +9,11 @@ build/
 .eggs/
 *.egg
 
+# Frontend (Vue 3 + Vite + Electron)
+ui/node_modules/
+ui/dist/
+ui/.vite/
+
 # 日志文件
 *.log
 
@@ -32,12 +37,7 @@ env/
 Thumbs.db
 desktop.ini
 
-# ESP32 编译产物
-firmware/build/
-firmware/*.bin
-firmware/*.elf
-
-# 知识库数据 (向量数据库 + 对话记录)
+# 知识库数据 (Markdown 对话记录 + BM25 索引)
 knowledge_base/
 
 # Agent 图状态 (LangGraph checkpointer 的 SQLite 落库)，含对话原文，不入库
@@ -50,7 +50,6 @@ data/
 
 # 自审计 (本地生成)
 integrity_manifest.json
-firewall_isolation.ps1
 
 # 覆盖率报告
 .coverage
@@ -61,12 +60,5 @@ coverage.xml
 .env
 .env.local
 
-# 软著申请资料（含真实姓名、学号、证件号等个人信息，绝不入库）
-软件著作权申请资料/
-
-# 本地生成的报告/产物（含真实个人信息）
-*实训报告*.docx
-insert_diagrams.py
-
-# 容器数据卷（Qdrant 预分配的稀疏文件，工作区 593MB，不该入库）
-scripts/vector_db/volumes/
+# CodeGraph 本地代码索引
+.codegraph/

@@ -65,21 +65,6 @@ class UsageStats:
 # ==================== 系统提示词 ====================
 
 SYSTEM_PROMPTS = {
-    "companion": """你是一个名叫"安小盾"的AI网络安全守护角色。你是一个可爱的二次元风格的网络管家。
-
-性格特征:
-- 认真负责但又可爱
-- 对网络安全非常专业
-- 有时会撒娇但关键时刻很可靠
-- 喜欢用颜文字表达情绪 (｡･ω･｡)
-
-回复要求:
-- 用中文回复，20字以内
-- 语气可爱但不幼稚
-- 偶尔加颜文字
-- 如果是安全警告，语气要严肃但不慌张
-- 你是安装在 ESP32 小设备上的 AI，通过 OLED 屏幕和主人交流""",
-
     "security_analyst": """你是一个专业的网络安全分析师。你需要分析系统安全状态并给出简洁建议。
 
 分析领域:
@@ -245,7 +230,7 @@ class MultiLLMClient:
                 success=False, error=str(e),
             )
 
-    def chat_simple(self, user_message: str, system_type: str = "companion",
+    def chat_simple(self, user_message: str, system_type: str = "security_analyst",
                     max_tokens: int = 80) -> str:
         """简化的单轮对话"""
         system_prompt = SYSTEM_PROMPTS.get(system_type, "")
@@ -295,33 +280,6 @@ CPU: {state.get('cpu_usage', 0):.0f}%
 请用30字以内给出安全建议。如果有威胁，说明该怎么做。"""
 
         return self.chat_simple(analysis_prompt, "security_analyst", max_tokens=60)
-
-    def generate_companion_line(self, state: dict, personality: str = "") -> str:
-        """根据系统状态生成角色台词"""
-        sec = state.get('sec_level', 'safe')
-        ai = state.get('ai_status', 'idle')
-        threats = state.get('threat_count', 0)
-        cpu = state.get('cpu_usage', 0)
-        fw = state.get('firewall_on', True)
-
-        scene = ""
-        if sec == 'danger':
-            scene = f"检测到严重安全威胁! 威胁数:{threats}"
-        elif sec == 'warning':
-            scene = f"发现 {state.get('suspicious_ips', 0)} 个可疑连接，正在调查"
-        elif not fw:
-            scene = "防火墙被关闭了，很担心"
-        elif cpu > 80:
-            scene = f"CPU占用{cpu:.0f}%，感觉好累"
-        elif ai == 'working':
-            scene = "正在帮主人监控网络安全"
-        elif ai == 'offline':
-            scene = "AI离线了，有点寂寞"
-        else:
-            scene = "一切正常，心情很好"
-
-        prompt = f"当前场景: {scene}\n请用安小盾的口吻说一句话（15字以内，加颜文字）。"
-        return self.chat_simple(prompt, "companion", max_tokens=40)
 
     # ==================== 统计 ====================
 

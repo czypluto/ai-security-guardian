@@ -52,6 +52,7 @@ class TestAgentConfigConstruction:
         cfg = AgentConfig()
         assert cfg.providers == []
         assert cfg.max_iterations == 10
+        assert cfg.subagent_max_iterations == 6
         assert cfg.stream_output is True
         assert cfg.knowledge_base_enabled is True
 
@@ -288,7 +289,7 @@ class TestDefaultSystemPrompt:
 
     def test_contains_critical_rules(self):
         prompt = DEFAULT_SYSTEM_PROMPT
-        assert "安小盾" in prompt
+        assert "AI cybersecurity guardian" in prompt
         assert "sandbox" in prompt.lower() or "Sandbox" in prompt
         assert "scan_network" in prompt
         assert "check_firewall" in prompt

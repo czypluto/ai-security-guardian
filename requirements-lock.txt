@@ -1,6 +1,6 @@
 # 手工维护的依赖快照。
 #
-# **不是**安装来源：CI 与 Docker 全走 `poetry install`（poetry.lock 才是真相），
+# **不是**安装来源：安装依赖走 `poetry install`（poetry.lock 才是真相），
 # 仓库里没有任何脚本会解析这个文件。它唯一的用途是被
 # generate_integrity_manifest.py 纳入完整性清单哈希。
 #
@@ -8,10 +8,6 @@
 colorlog==6.10.1
 pillow==12.2.0
 psutil==7.2.2
-PyQt5==5.15.11
-PyQt5-Qt5==5.15.2
-PyQt5_sip==12.18.0
-pyserial==3.5
 pystray==0.19.5
 pytest==8.4.2
 pytest-mock==3.15.1

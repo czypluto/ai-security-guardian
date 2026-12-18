@@ -19,20 +19,17 @@ class TestSecurityLevelCalculation:
 
     def setup_method(self):
         """创建一个最小化的 controller (不启动任何模块)"""
-        with patch('main.DeviceBridge'), \
-             patch('main.AIStatusTracker'), \
+        with patch('main.AIStatusTracker'), \
              patch('main.SecurityMonitor'), \
              patch('main.NetworkMonitor'), \
              patch('main.ProcessMonitor'), \
              patch('main.FirewallChecker'), \
              patch('main.MultiLLMClient'), \
-             patch('main.CharacterManager'), \
              patch('main.setup_logging', return_value=MagicMock()), \
              patch('main.HAS_TRAY', False), \
              patch('main.HAS_GUI', False), \
              patch('builtins.open', create=True), \
              patch('yaml.safe_load', return_value={
-                 'device': {'mode': 'none'},
                  'security': {
                      'scan_interval': 5,
                      'network': {},
@@ -42,7 +39,6 @@ class TestSecurityLevelCalculation:
                  'ai': {'enabled': False},
                  'system_tray': {'enabled': False},
                  'llm': {'enabled': False},
-                 'character': {},
                  'logging': {'level': 'WARNING'},
              }):
             self.controller = GuardianController()
@@ -59,3 +55,12 @@ class TestSecurityLevelCalculation:
     def test_security_level_calculation(self, kwargs, expected):
         result = self.controller._calculate_security_level(**kwargs)
         assert result == expected
+
+
+def test_missing_config_uses_defaults(tmp_path):
+    """config.yaml 缺失时退回代码内默认值，而不是启动即崩。"""
+    controller = object.__new__(GuardianController)
+    cfg = controller._load_config(str(tmp_path / "missing.yaml"))
+    assert cfg["security"]["scan_interval"] == 5
+    assert cfg["system_tray"]["enabled"] is False
+    assert cfg["logging"]["file"] == "guardian.log"

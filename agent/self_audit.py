@@ -80,12 +80,15 @@ CRITICAL_FILES = [
     "agent/graph.py",
     "agent/graph_model.py",
     "agent/graph_tools.py",
+    "agent/subagents.py",
     "agent/tools.py",
     "agent/sandbox.py",
     "agent/llm.py",
     "agent/config.py",
     "agent/self_audit.py",
     "pc_agent/main.py",
+    "pc_agent/api_server.py",
+    "pc_agent/quick_actions.py",
     "pc_agent/config.yaml",
 ]
 
@@ -97,7 +100,7 @@ CRITICAL_FILES = [
 # 全树扫描用例把这条不变量钉住。
 #
 # 已删除的例子：`ctypes\.windll\.\w+\.\w+.*\(`。本项目的职责就是调 Windows API
-# （sandbox.py / tools.py / esp32_isolation.py 都在用 ctypes.windll），
+# （sandbox.py / tools.py 都在用 ctypes.windll），
 # 这条模式在干净树上会报 9 处，对安全判断零信息量。
 CODE_INJECTION_PATTERNS = [
     rb"exec\s*\(\s*base64",           # base64 编码后执行
@@ -480,8 +483,7 @@ class NetworkSelfCheck:
         "github.com",
     ]
 
-    # 守护进程自身绝不该外联的端口。唯一来源见 agent/c2_ports.py ——
-    # 此前这里与 esp32_isolation 各存一份、元素完全相同。
+    # 守护进程自身绝不该外联的端口。唯一来源见 agent/c2_ports.py。
     SUSPICIOUS_PORTS = c2_ports.GUARDIAN_BLOCKED_PORTS
 
     @staticmethod
@@ -759,13 +761,6 @@ class SelfAuditor:
         # 7. Sandbox Integrity
         report["checks"]["sandbox_test"] = SandboxTester.test_all_layers()
 
-        # 8. ESP32 Network Isolation
-        try:
-            from .esp32_isolation import run_isolation_audit
-            report["checks"]["esp32_isolation"] = run_isolation_audit()
-        except ImportError:
-            report["checks"]["esp32_isolation"] = {"error": "esp32_isolation module not available"}
-
         # Calculate overall score
         report["overall_score"] = self._calculate_score(report)
         report["duration_ms"] = round((time.time() - t0) * 1000, 1)
@@ -964,11 +959,6 @@ class SelfAuditor:
         st = checks.get("sandbox_test", {})
         if not st.get("all_layers_pass", True):
             score -= 50
-
-        # ESP32 Isolation: -40 if vulnerable
-        esp = checks.get("esp32_isolation", {})
-        if esp.get("isolation_status") == "VULNERABLE":
-            score -= 40
 
         # Runtime checks
         rt = checks.get("runtime", {})

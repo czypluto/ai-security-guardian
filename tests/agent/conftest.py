@@ -79,7 +79,6 @@ def temp_yaml_config(tmp_path):
                 "model": "deepseek-chat",
             }
         },
-        "device": {"mode": "none"},
         "security": {
             "scan_interval": 5,
             "network": {},
@@ -88,7 +87,6 @@ def temp_yaml_config(tmp_path):
         },
         "ai": {"enabled": False},
         "system_tray": {"enabled": False},
-        "character": {},
         "logging": {"level": "WARNING"},
         "mcp_servers": [],
         "skills": {"enabled": False},

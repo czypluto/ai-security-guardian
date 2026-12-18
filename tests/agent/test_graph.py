@@ -181,29 +181,56 @@ class TestBasicLoop:
         assert h.final_text() == "一切正常"
 
     def test_tool_then_answer(self):
+        """总控委派给网络子智能体 -> 子智能体调工具 -> 总控汇总."""
         h = Harness(
             make_config(), make_registry(),
-            [ai_tool_call("scan_network", {}), AIMessage(content="没有可疑连接")],
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("scan_network", {}, call_id="c1"),
+                AIMessage(content="没有可疑连接"),
+                AIMessage(content="网络扫描完成：没有可疑连接"),
+            ],
         )
         h.run("扫描网络")
 
-        assert [e["type"] for e in h.events] == ["tool_start", "tool_result", "text"]
+        types = [e["type"] for e in h.events]
+        assert types == ["agent_start", "tool_start", "tool_result", "agent_end", "text"]
+        assert h.events_of("agent_start")[0]["name"] == "network"
+        assert h.events_of("agent_end")[0]["name"] == "network"
         assert h.events_of("tool_start", "scan_network")[0]["arguments"] == {}
-        assert h.final_text() == "没有可疑连接"
+        assert h.final_text() == "网络扫描完成：没有可疑连接"
 
-        # 第二次 LLM 调用必须能看到工具结果：prompt 里最后一条是 ToolMessage
-        second_prompt = h.model.calls[1]
-        assert second_prompt[-1].type == "tool"
-        assert second_prompt[-1].tool_call_id == "c1"
-        assert json.loads(second_prompt[-1].content) == {"suspicious": 0}
+        # 子智能体（第 2 次 LLM 调用）收到的是委派任务 HumanMessage
+        sub_prompt = h.model.calls[1]
+        assert sub_prompt[0].type == "system"
+        assert sub_prompt[-1].type == "human"
+        assert "扫描网络" in sub_prompt[-1].content
+
+        # 子智能体第二次调用（第 3 次 LLM 调用）必须能看到工具结果
+        sub_second = h.model.calls[2]
+        assert sub_second[-1].type == "tool"
+        assert sub_second[-1].tool_call_id == "c1"
+        assert json.loads(sub_second[-1].content) == {"suspicious": 0}
+
+        # 总控最终调用（第 4 次）看到的是子智能体报告作为 tool 结果
+        sup_final = h.model.calls[3]
+        assert sup_final[-1].type == "tool"
+        assert sup_final[-1].tool_call_id == "d1"
+        assert "没有可疑连接" in sup_final[-1].content
 
     def test_iteration_cap_produces_fallback_text(self):
-        """模型永远要求调工具时必须被语义上限截断，而不是抛 GraphRecursionError。"""
-        config = make_config(max_iterations=3)
-        # 脚本用尽后会重复最后一条 -> 无限要求调工具
-        h = Harness(config, make_registry(), [ai_tool_call("scan_network", {})])
+        """总控无限委派时被语义上限截断，而不是抛 GraphRecursionError。"""
+        config = make_config(max_iterations=2)
+        h = Harness(
+            config, make_registry(),
+            [
+                ai_tool_call("delegate_to_network", {"task": "a"}, call_id="d1"),
+                AIMessage(content="子智能体结果"),
+                ai_tool_call("delegate_to_network", {"task": "b"}, call_id="d2"),
+                AIMessage(content="子智能体结果"),
+            ],
+        )
         h.run("死循环")
-        assert len(h.model.calls) == 3
         assert h.events_of("text")[-1]["content"] == "[Max iterations reached]"
 
 
@@ -213,8 +240,12 @@ class TestApprovalGate:
         handler = MagicMock(return_value={"ok": True})
         h = Harness(
             make_config(), make_registry(handler),
-            [ai_tool_call("run_command", {"command": "ipconfig"}),
-             AIMessage(content="已执行")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "运行 ipconfig"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "ipconfig"}, call_id="c1"),
+                AIMessage(content="命令输出正常"),
+                AIMessage(content="已执行"),
+            ],
         )
         asked = h.run("跑一下 ipconfig", decisions=[{"approved": True}])
 
@@ -230,22 +261,27 @@ class TestApprovalGate:
         # 事件也必须只出现一次（重放会让 UI 重复画出工具调用）
         assert len(h.events_of("tool_start", "run_command")) == 1
         assert len(h.events_of("tool_result", "run_command")) == 1
+        assert h.final_text() == "已执行"
 
     def test_approval_rejected_feeds_tool_result(self):
         """拒绝不抛异常：作为正常工具结果回给模型，图照常走到 END。"""
         handler = MagicMock(return_value={"ok": True})
         h = Harness(
             make_config(), make_registry(handler),
-            [ai_tool_call("run_command", {"command": "ipconfig"}),
-             AIMessage(content="那我换个方式")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "运行 ipconfig"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "ipconfig"}, call_id="c1"),
+                AIMessage(content="命令被拒绝，无法执行"),
+                AIMessage(content="那我换个方式"),
+            ],
         )
         h.run("跑一下 ipconfig", decisions=[{"approved": False, "reason": "gui_denied"}])
 
         assert handler.call_count == 0
         assert h.events_of("tool_start", "run_command") == []
 
-        # 模型看到的是 rejected_by_user 的 ToolMessage
-        tool_msg = h.model.calls[1][-1]
+        # 子智能体看到的是 rejected_by_user 的 ToolMessage
+        tool_msg = h.model.calls[2][-1]
         assert tool_msg.type == "tool"
         payload = json.loads(tool_msg.content)
         assert payload["status"] == "rejected_by_user"
@@ -259,20 +295,28 @@ class TestApprovalGate:
         handler = MagicMock(return_value={"ok": True})
         h = Harness(
             make_config(approval_mode="auto_reject"), make_registry(handler),
-            [ai_tool_call("run_command", {"command": "ipconfig"}),
-             AIMessage(content="好的")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "运行 ipconfig"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "ipconfig"}, call_id="c1"),
+                AIMessage(content="被拒绝"),
+                AIMessage(content="好的"),
+            ],
         )
         asked = h.run("跑一下")
         assert asked == []            # 根本没弹
         assert handler.call_count == 0
-        assert json.loads(h.model.calls[1][-1].content)["status"] == "rejected_by_user"
+        assert json.loads(h.model.calls[2][-1].content)["status"] == "rejected_by_user"
 
     def test_auto_approve_runs_without_asking(self):
         handler = MagicMock(return_value={"ok": True})
         h = Harness(
             make_config(approval_mode="auto_approve"), make_registry(handler),
-            [ai_tool_call("run_command", {"command": "ipconfig"}),
-             AIMessage(content="已执行")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "运行 ipconfig"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "ipconfig"}, call_id="c1"),
+                AIMessage(content="执行完成"),
+                AIMessage(content="已执行"),
+            ],
         )
         asked = h.run("跑一下")
         assert asked == []
@@ -281,7 +325,12 @@ class TestApprovalGate:
     def test_ungated_tool_never_asks(self):
         h = Harness(
             make_config(approval_mode="auto_reject"), make_registry(),
-            [ai_tool_call("scan_network", {}), AIMessage(content="ok")],
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("scan_network", {}, call_id="c1"),
+                AIMessage(content="ok"),
+                AIMessage(content="扫描完成"),
+            ],
         )
         assert h.run("扫描") == []
         assert len(h.events_of("tool_start", "scan_network")) == 1
@@ -297,7 +346,12 @@ class TestApprovalGate:
         ])
         h = Harness(
             make_config(), make_registry(handler),
-            [two_calls, AIMessage(content="都执行了")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "两条都跑"}, call_id="d1"),
+                two_calls,
+                AIMessage(content="一成一败"),
+                AIMessage(content="都执行了"),
+            ],
         )
         asked = h.run("两条都跑", decisions=[{"approved": True}, {"approved": False}])
         assert [a["arguments"]["command"] for a in asked] == ["ipconfig", "netstat"]
@@ -347,13 +401,147 @@ class TestStreamingContract:
         handler = MagicMock(return_value={"ok": True})
         h = Harness(
             make_config(), make_registry(handler),
-            [ai_tool_call("run_command", {"command": "ipconfig"}),
-             AIMessage(content="done")],
+            [
+                ai_tool_call("delegate_to_command", {"task": "安装"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "ipconfig"}, call_id="c1"),
+                AIMessage(content="命令完成"),
+                AIMessage(content="done"),
+            ],
             model_cls=StreamingScriptedModel,
         )
         asked = h.run("跑一下", decisions=[{"approved": True}])
         assert [a["tool"] for a in asked] == ["run_command"]
         assert handler.call_count == 1
+
+
+class TestMultiAgentDelegation:
+    """多智能体委派：工具隔离、多委派排队、越权拦截、子智能体上限。"""
+
+    def test_supervisor_and_subagent_bind_different_tool_schemas(self):
+        class RecordingModel(ScriptedChatModel):
+            bound_history: list = []
+
+            @property
+            def _llm_type(self) -> str:
+                return "recording"
+
+            def bind_tools(self, tools, **kwargs):
+                self.bound_history.append(
+                    [t["function"]["name"] if isinstance(t, dict) else t.name for t in tools])
+                return self
+
+        h = Harness(
+            make_config(), make_registry(),
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("scan_network", {}, call_id="c1"),
+                AIMessage(content="没有可疑连接"),
+                AIMessage(content="汇总完成"),
+            ],
+            model_cls=RecordingModel,
+        )
+        h.run("扫描网络")
+
+        assert "delegate_to_network" in h.model.bound_history[0]
+        assert "scan_network" not in h.model.bound_history[0]
+        assert h.model.bound_history[1] == ["scan_network"]
+
+    def test_multiple_delegations_in_one_supervisor_turn_run_sequentially(self):
+        multi = AIMessage(content="", tool_calls=[
+            {"name": "delegate_to_network", "args": {"task": "检查网络"},
+             "id": "d1", "type": "tool_call"},
+            {"name": "delegate_to_command", "args": {"task": "检查命令"},
+             "id": "d2", "type": "tool_call"},
+        ])
+        h = Harness(
+            make_config(), make_registry(),
+            [
+                multi,
+                AIMessage(content="网络正常"),
+                AIMessage(content="命令正常"),
+                AIMessage(content="两个子智能体都已完成"),
+            ],
+        )
+        h.run("全面检查")
+
+        assert [e["name"] for e in h.events_of("agent_start")] == ["network", "command"]
+        assert [e["name"] for e in h.events_of("agent_end")] == ["network", "command"]
+        # 总控最后一轮看到两个委派都有对应的 tool 结果
+        last_prompt = h.model.calls[-1]
+        tool_ids = [m.tool_call_id for m in last_prompt if m.type == "tool"]
+        assert tool_ids == ["d1", "d2"]
+        assert h.final_text() == "两个子智能体都已完成"
+
+    def test_unauthorized_tool_call_is_blocked_by_owner_check(self):
+        """网络子智能体即使幻觉调用 run_command，也不会被执行。"""
+        handler = MagicMock(return_value={"ok": True, "should": "not run"})
+        h = Harness(
+            make_config(), make_registry(handler),
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("run_command", {"command": "whoami"}, call_id="c1"),
+                AIMessage(content="工具不可用"),
+                AIMessage(content="完成"),
+            ],
+        )
+        asked = h.run("扫描网络")
+        assert asked == [], "越权工具不应进入审批流程"
+        assert handler.call_count == 0
+        tool_result = h.events_of("tool_result", "run_command")[0]
+        assert "not available to sub-agent" in tool_result["result"]
+
+    def test_invalid_delegation_returns_error_to_supervisor(self):
+        h = Harness(
+            make_config(), make_registry(),
+            [
+                ai_tool_call("delegate_to_nonexistent", {"task": "x"}, call_id="d1"),
+                AIMessage(content="无法委派，直接回复"),
+            ],
+        )
+        h.run("你好")
+        assert h.final_text() == "无法委派，直接回复"
+        tool_msgs = [m for m in h.model.calls[-1] if m.type == "tool"]
+        assert len(tool_msgs) == 1
+        assert "Unknown delegation tool" in tool_msgs[0].content
+
+    def test_subagent_iteration_cap_returns_report_to_supervisor(self):
+        config = make_config(max_iterations=3, subagent_max_iterations=2)
+        h = Harness(
+            config, make_registry(),
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("scan_network", {}, call_id="c1"),
+                ai_tool_call("scan_network", {}, call_id="c2"),
+                AIMessage(content="子智能体超时，先这样回复"),
+            ],
+        )
+        h.run("扫描网络")
+        assert len(h.events_of("tool_start", "scan_network")) == 2
+        agent_end = h.events_of("agent_end")[0]
+        assert "reached max iterations" in agent_end["summary"]
+        assert h.final_text() == "子智能体超时，先这样回复"
+
+    def test_sqlite_checkpointer_supports_subagent_state(self, tmp_path):
+        """生产默认的 SQLite checkpointer 必须能序列化 sub_messages 等新通道。"""
+        config = make_config(
+            checkpoint_backend="sqlite",
+            checkpoint_db_path=str(tmp_path / "multi.sqlite"),
+        )
+        h = Harness(
+            config, make_registry(),
+            [
+                ai_tool_call("delegate_to_network", {"task": "扫描网络"}, call_id="d1"),
+                ai_tool_call("scan_network", {}, call_id="c1"),
+                AIMessage(content="没有可疑连接"),
+                AIMessage(content="SQLite 持久化成功"),
+            ],
+            thread_id="t-sqlite-multi",
+        )
+        h.run("扫描网络")
+        assert h.final_text() == "SQLite 持久化成功"
+        values = h.app.get_state(h.state_config).values
+        assert values.get("active_agent") is None
+        assert values.get("sub_messages") == []
 
 
 class TestRecursionLimit:
@@ -362,3 +550,4 @@ class TestRecursionLimit:
         config = make_config(max_iterations=10)
         assert recursion_limit_for(config) > 2 * 10 + 3
         assert recursion_limit_for(config) > 25  # LangGraph 默认值
+        assert recursion_limit_for(config) > recursion_limit_for(make_config(max_iterations=1))

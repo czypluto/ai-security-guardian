@@ -59,16 +59,3 @@ def test_network_monitor_uses_the_shared_dict():
     from network_monitor import NetworkMonitor
 
     assert NetworkMonitor.MALICIOUS_PORTS is KNOWN_C2_PORTS
-
-
-def test_firewall_script_uses_canonical_csv():
-    """回归：防火墙规则的端口串曾是硬编码字面量，
-    改 c2_ports 对它没有任何影响。现在必须来自同一来源。"""
-    import agent.esp32_isolation as m
-
-    cls = next(getattr(m, n) for n in dir(m)
-               if isinstance(getattr(m, n), type) and hasattr(getattr(m, n), "generate_rules_script"))
-    script = cls.generate_rules_script()
-    assert f"-RemotePort {csv()} `" in script, "生成的规则里应嵌入同一个 csv()"
-    # 不应再出现任何硬编码的端口串
-    assert "4444,31337" not in script

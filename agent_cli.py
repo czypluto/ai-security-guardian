@@ -70,6 +70,7 @@ def print_banner(agent: AgentCore):
         print(f" + \033[35m{s['mcp_tools']} MCP\033[0m", end="")
     print()
     print(f"  MCP Servers: \033[35m{s['mcp_servers']}\033[0m")
+    print(f"  Sub-agents:  \033[35m{s.get('subagents', 0)} specialized\033[0m")
     print(f"  Skills:      \033[36m{s['skills']} loaded\033[0m")
     if s.get('kb_chunks', 0) > 0:
         print(f"  Knowledge:   \033[35m{s['kb_chunks']} BM25 chunks, {s.get('kb_convs', 0)} convs\033[0m")
@@ -77,20 +78,36 @@ def print_banner(agent: AgentCore):
     print()
 
 
+def _print_tool(tool):
+    desc = tool.description[:80]
+    print(f"  \033[36m{tool.name}\033[0m")
+    print(f"    {desc}")
+    if tool.parameters:
+        for pname, pinfo in tool.parameters.items():
+            req = " (required)" if pinfo.get("required") else ""
+            print(f"    - {pname}: {pinfo.get('type', 'any')}{req}")
+    print()
+
+
 def print_tools(agent: AgentCore):
-    """Print available tools."""
+    """Print available tools grouped by the sub-agent that owns them."""
     print()
-    print("  \033[1mAvailable Tools:\033[0m")
+    print("  \033[1mAvailable Tools (by sub-agent):\033[0m")
     print()
-    for tool in agent.tools.list_all():
-        desc = tool.description[:80]
-        print(f"  \033[36m{tool.name}\033[0m")
-        print(f"    {desc}")
-        if tool.parameters:
-            for pname, pinfo in tool.parameters.items():
-                req = " (required)" if pinfo.get("required") else ""
-                print(f"    - {pname}: {pinfo.get('type', 'any')}{req}")
+    shown = set()
+    for sa in agent.subagents:
+        print(f"  \033[1;35m[{sa.display_name}]\033[0m \033[90m({sa.name})\033[0m")
+        print(f"    \033[90m{sa.description[:100]}\033[0m")
         print()
+        for tool_name in sa.tools:
+            tool = agent.tools.get(tool_name)
+            if tool is not None and tool_name not in shown:
+                _print_tool(tool)
+                shown.add(tool_name)
+    for tool in agent.tools.list_all():
+        if tool.name not in shown:
+            _print_tool(tool)
+            shown.add(tool.name)
 
 
 # ---- Stream display helpers ----
@@ -98,6 +115,8 @@ def print_tools(agent: AgentCore):
 COLORS = {
     "tool_start": "\033[90m",   # gray
     "tool_result": "\033[90m",
+    "agent_start": "\033[35m",  # magenta
+    "agent_end": "\033[36m",    # cyan
     "text": "\033[0m",          # normal
     "error": "\033[31m",       # red
     "reset": "\033[0m",
@@ -110,7 +129,17 @@ def display_stream(events):
         etype = event.get("type", "")
         color = COLORS.get(etype, "")
 
-        if etype == "tool_start":
+        if etype == "agent_start":
+            name = event.get("display_name") or event.get("name", "?")
+            task = str(event.get("task", "")).replace("\n", " ")
+            print(f"  {color}[agent] {name} ← {task[:120]}\033[0m")
+
+        elif etype == "agent_end":
+            name = event.get("display_name") or event.get("name", "?")
+            summary = str(event.get("summary") or event.get("result", "")).replace("\n", " ")
+            print(f"  {color}[agent] {name} ✓ {summary[:200]}\033[0m")
+
+        elif etype == "tool_start":
             name = event.get("name", "?")
             args = event.get("arguments", {})
             args_str = ", ".join(f"{k}={v}" for k, v in args.items()) if args else ""

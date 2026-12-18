@@ -2,14 +2,12 @@
 
 ## 为什么单独成模块
 
-同一份清单此前散在四处：
-  1. `esp32_isolation.BLOCKED_PORTS`（自建集合）
-  2. `self_audit.SUSPICIOUS_PORTS`（与 ① 元素完全相同的另一份）
-  3. `esp32_isolation` 生成 PowerShell 防火墙规则的命令串里（第三份硬编码）
-  4. `network_monitor.MALICIOUS_PORTS`（带标签的字典）
+同一份清单此前散在多处：
+  1. `self_audit.SUSPICIOUS_PORTS`（自建集合）
+  2. `network_monitor.MALICIOUS_PORTS`（带标签的字典）
 
-**安全关键的清单一旦重复，改一处漏三处就是漏检。** 而且第 4 份当时已经漏了
-`8443` 和 `9999` —— 系统其他地方都把它们当 C2，只有网络监控不认。
+**安全关键的清单一旦重复，改一处漏三处就是漏检。** 而且网络监控那份当时
+已经漏了 `8443` 和 `9999` —— 系统其他地方都把它们当 C2，只有网络监控不认。
 
 ## 两个集合刻意不同
 

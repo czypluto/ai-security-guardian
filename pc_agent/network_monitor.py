@@ -23,7 +23,7 @@ class NetworkMonitor:
 
     # 已知恶意端口。唯一来源见 agent/c2_ports.py ——
     # 这里原有一份自建字典，与系统其它地方的 C2 清单重复，而且漏了
-    # 8443 / 9999（esp32_isolation 与 self_audit 都把这两个当 C2）。
+    # 8443 / 9999（self_audit 也把这两个当 C2）。
     # 统一之后监测面顺带补上了这两个。
     MALICIOUS_PORTS = KNOWN_C2_PORTS
 

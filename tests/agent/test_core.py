@@ -129,7 +129,7 @@ class TestSystemPrompt:
         config = _make_minimal_config()
         agent = AgentCore(config)
         prompt = agent._build_system_prompt()
-        assert "安小盾" in prompt
+        assert "AI cybersecurity guardian" in prompt
 
     def test_prompt_contains_tool_descriptions(self):
         config = _make_minimal_config()
@@ -279,17 +279,36 @@ class TestRunStream:
         registry = _make_tool_registry()
         agent = AgentCore(config, tool_registry=registry)
 
+        # 总控流式委派 -> 外部工具子智能体（invoke 走 chat）调 mock_tool -> 总控流式总结
+        chat_responses = [
+            {"_ok": True, "choices": [{"message": {"role": "assistant", "tool_calls": [{
+                "id": "c1", "function": {"name": "mock_tool",
+                                         "arguments": '{"arg":"hello"}'}}]}}]},
+            {"_ok": True, "choices": [{"message": {"role": "assistant",
+                                                   "content": "工具执行完成"}}]},
+        ]
+        chat_idx = [0]
+
+        def chat_side(*args, **kwargs):
+            resp = chat_responses[min(chat_idx[0], len(chat_responses) - 1)]
+            chat_idx[0] += 1
+            return resp
+
         with patch.object(agent.llm, 'chat_stream',
                           side_effect=_stream_events(
-                              _tool_call_events("mock_tool", '{"arg":"hello"}'),
-                              [_text("Done checking")])) as mock_stream:
+                              _tool_call_events("delegate_to_external_tools",
+                                                '{"task":"use mock_tool"}', "d1"),
+                              [_text("Done checking")])) as mock_stream, \
+             patch.object(agent.llm, 'chat', side_effect=chat_side):
             events = list(agent.run_stream("check"))
             event_types = [e["type"] for e in events]
-            assert event_types == ["tool_start", "tool_result", "text"]
+            assert event_types == [
+                "agent_start", "tool_start", "tool_result", "agent_end", "text"]
             assert mock_stream.call_count == 2
 
         # 工具结果必须回喂给模型
-        assert "hello" in json.dumps(events[1]["result"], ensure_ascii=False)
+        tool_result = next(e for e in events if e["type"] == "tool_result")
+        assert "hello" in json.dumps(tool_result["result"], ensure_ascii=False)
 
     def test_stream_handles_llm_error(self):
         """LLM 全部 provider 失败时产生 error 事件并停止（不是抛异常）。"""
@@ -394,11 +413,19 @@ def _gated_agent(handler, **config_overrides):
 
 
 def _two_turn_llm(agent):
-    """第一次要调 run_command，第二次给最终文本。"""
+    """多智能体审批链路：总控委派 -> 命令子智能体调 run_command -> 子智能体汇报 -> 总控终局。"""
     responses = [
+        # 1. supervisor delegates to command sub-agent
+        {"_ok": True, "choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "d1", "function": {"name": "delegate_to_command",
+                                      "arguments": '{"task":"run ipconfig"}'}}]}}]},
+        # 2. command sub-agent calls run_command (requires approval)
         {"_ok": True, "choices": [{"message": {"role": "assistant", "tool_calls": [
             {"id": "c1", "function": {"name": "run_command",
                                       "arguments": '{"command":"ipconfig"}'}}]}}]},
+        # 3. command sub-agent finishes after tool result / rejection
+        {"_ok": True, "choices": [{"message": {"role": "assistant", "content": "命令执行完成"}}]},
+        # 4. supervisor writes the final answer
         {"_ok": True, "choices": [{"message": {"role": "assistant", "content": "已执行"}}]},
     ]
     idx = [0]
@@ -431,7 +458,8 @@ class TestApprovalThroughAgentCore:
         assert [p["tool"] for p in asked] == ["run_command"]
         assert asked[0]["risk_level"] == "caution"
         assert handler.call_count == 1
-        assert [e["type"] for e in events] == ["tool_start", "tool_result", "text"]
+        assert [e["type"] for e in events] == [
+            "agent_start", "tool_start", "tool_result", "agent_end", "text"]
         assert events[-1]["content"] == "已执行"
 
     def test_rejected_skips_execution_and_continues(self):
@@ -443,9 +471,12 @@ class TestApprovalThroughAgentCore:
             events = list(agent.run_stream("跑一下 ipconfig"))
 
         assert handler.call_count == 0
-        assert [e["type"] for e in events] == ["text"]     # 没有 tool_start/tool_result
-        # 模型仍被调了第二次，且看到的是「被拒绝」的工具结果
-        assert mock_chat.call_count == 2
+        # 没有 tool_start/tool_result；子智能体仍拿到「被拒绝」的工具结果并汇报
+        assert [e["type"] for e in events] == ["agent_start", "agent_end", "text"]
+        assert mock_chat.call_count == 4
+        call = mock_chat.call_args_list[2]
+        messages_sent = call.kwargs.get("messages") or call.args[0]
+        assert "rejected_by_user" in messages_sent[-1]["content"]
         assert events[-1]["content"] == "已执行"
 
     def test_auto_approve_mode_never_asks(self):

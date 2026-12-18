@@ -1,11 +1,7 @@
 """校验 README 里出现的本地路径**真的存在**。
 
-为什么值得一个测试：README 曾经把 `docs/ tools/ enclosure/ installer/
-dify_designs/` 全画在仓库根目录下，而它们实际都在 `edge/` 下；还引用了
-`firmware/firmware.ino`、`agent/config.yaml` 这些根本不存在的文件。
-这类漂移没有任何自动化会抓到 —— CI 的 paths-ignore 把 `edge/**` 排除了，
-而且就算不排除，CI 也不校验文档。
-
+为什么值得一个测试：文档很容易在删改文件后发生路径漂移 ——
+README 引用了已经不存在的文件或目录，读者照着操作就会报错。
 用测试把它钉住之后，改目录结构或删文件时 README 会立刻红。
 """
 from __future__ import annotations
@@ -46,10 +42,6 @@ def _resolve(target: str) -> Path:
 
 def _tree_paths(text: str) -> set[str]:
     """从「项目结构」那段 ASCII 树里还原出真实路径。
-
-    这是漂移的重灾区：README 曾把 docs/ tools/ enclosure/ installer/
-    dify_designs/ 全画在仓库根目录下，实际都在 edge/ 下 —— 而它们既不是链接、
-    也不是反引号路径，只有把树解析出来才抓得到。
 
     树用缩进表达层级：根节点 `ai-security-guardian/` 无前缀，之后每个
     `├──` / `└──` 行按前面的 `│   `/`    ` 宽度决定深度（每级 4 字符）。
