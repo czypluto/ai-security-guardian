@@ -473,8 +473,6 @@ class NetworkSelfCheck:
     # Domains the guardian should normally contact
     KNOWN_GOOD_DOMAINS = [
         "api.deepseek.com",
-        "open.bigmodel.cn",
-        "api.siliconflow.cn",
         "otx.alienvault.com",
         "services.nvd.nist.gov",
         "duckduckgo.com",

@@ -39,6 +39,9 @@ export const api = {
       body: { request_id, approved, reason },
     }),
   cancel: () => requestJson('/api/chat/cancel', { method: 'POST', body: {} }),
+  llmSettings: () => requestJson('/api/settings/llm'),
+  saveLlmSettings: (body) =>
+    requestJson('/api/settings/llm', { method: 'POST', body }),
 }
 
 // POST 一个流式端点，按行解析 NDJSON 事件并回调 onEvent。

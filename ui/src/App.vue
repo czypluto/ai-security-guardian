@@ -4,10 +4,12 @@ import { api } from './api'
 import Icon from './components/Icon.vue'
 import OverviewView from './components/OverviewView.vue'
 import ChatView from './components/ChatView.vue'
+import SettingsModal from './components/SettingsModal.vue'
 
 const view = ref('overview')
 const state = ref(null)
 const online = ref(true)
+const settingsOpen = ref(false)
 let timer = null
 
 async function poll() {
@@ -46,11 +48,21 @@ onBeforeUnmount(() => clearInterval(timer))
         <Icon name="chat" :size="16" />
         <span>对话</span>
       </button>
+      <button class="nav-item settings-nav" @click="settingsOpen = true">
+        <Icon name="settings" :size="16" />
+        <span>设置</span>
+      </button>
     </aside>
 
     <main>
       <OverviewView v-show="view === 'overview'" :state="state" :online="online" />
       <ChatView v-show="view === 'chat'" />
     </main>
+
+    <SettingsModal
+      :open="settingsOpen"
+      @close="settingsOpen = false"
+      @saved="poll"
+    />
   </div>
 </template>

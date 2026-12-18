@@ -197,6 +197,7 @@ class GuardianController:
     """安全管家主控制器"""
 
     def __init__(self, config_path: str = None):
+        self._config_path = Path(config_path) if config_path else Path(__file__).parent / 'config.yaml'
         self.config = self._load_config(config_path)
         self.logger = setup_logging(self.config)
         self.running = False
@@ -279,7 +280,7 @@ class GuardianController:
             return MultiLLMClient([], self.logger)
 
         # 使用 AgentConfig 解析配置 (支持 ${ENV_VAR} 解析)
-        config_path = Path(__file__).parent / 'config.yaml'
+        config_path = getattr(self, '_config_path', None) or (Path(__file__).parent / 'config.yaml')
         try:
             agent_cfg = AgentConfig.from_config_file(str(config_path))
         except Exception as e:
@@ -298,8 +299,7 @@ class GuardianController:
             # 保留供应商身份，而不是一律标成 CUSTOM —— 界面上要显示用的哪家
             by_name = {
                 "deepseek": Provider.DEEPSEEK,
-                "zhipu": Provider.ZHIPU,
-                "siliconflow": Provider.SILICONFLOW,
+                "custom": Provider.CUSTOM,
             }
             for p in agent_cfg.providers:
                 client.add_provider(LLCfg(
@@ -312,27 +312,29 @@ class GuardianController:
                     timeout=p.timeout,
                 ))
         else:
-            # 回退: 手动从 config 构建
+            # 回退: 手动从 config 构建（仅 DeepSeek 预设）
             ds_cfg = llm_cfg.get('deepseek', {})
             if ds_cfg.get('enabled') and ds_cfg.get('api_key', '').startswith('sk-'):
                 client.add_from_preset(ds_cfg.get('model', 'deepseek-chat'), ds_cfg['api_key'])
 
-            zp_cfg = llm_cfg.get('zhipu', {})
-            if zp_cfg.get('enabled') and zp_cfg.get('api_key', ''):
-                client.add_from_preset(zp_cfg.get('model', 'glm-4-flash'), zp_cfg['api_key'])
-
-            sf_cfg = llm_cfg.get('siliconflow', {})
-            if sf_cfg.get('enabled') and sf_cfg.get('api_key', '').startswith('sk-'):
-                client.add_from_preset(sf_cfg.get('model', 'silicon-deepseek-v3'), sf_cfg['api_key'])
-
         if client.available_count == 0:
-            self.logger.warning("⚠️  未配置任何 LLM API Key")
-            self.logger.warning("💡 推荐免费方案:")
-            self.logger.warning("   1. 智谱 glm-4-flash (免费): https://open.bigmodel.cn")
-            self.logger.warning("   2. 硅基流动 (新用户免费额度): https://cloud.siliconflow.cn")
-            self.logger.warning("   角色将使用本地台词库运行")
+            self.logger.warning("⚠️  未配置任何 LLM API Key（可在界面「设置」中配置）")
 
         return client
+
+    def reload_llm(self) -> int:
+        """重新读取配置文件并重建 LLM 客户端（界面保存 API Key 后热生效）。"""
+        self.config = self._load_config(str(self._config_path))
+        self.llm = self._init_llm_client()
+        count = int(self.llm.available_count or 0)
+        if count > 0:
+            self.set_ai_activity('idle', '')
+        else:
+            with self.state_lock:
+                self.state['ai_status'] = 'unconfigured'
+                self.state['ai_task'] = ''
+                self.state['ai_progress'] = 0
+        return count
 
     def start(self):
         """启动所有监控模块 (CLI 模式，阻塞主线程)"""
@@ -518,16 +520,29 @@ class GuardianController:
                     break
                 time.sleep(1)
 
+    def set_ai_activity(self, status: str, task: str = '', progress: int = 0):
+        """由 Agent 会话显式更新 AI 工作状态（working / idle）。"""
+        try:
+            self.ai_tracker.set_activity(status, task, progress)
+        except Exception as e:  # noqa: BLE001
+            self.logger.debug(f"AI 状态写入失败: {e}")
+        with self.state_lock:
+            self.state['ai_status'] = status or 'idle'
+            self.state['ai_task'] = task or ''
+            self.state['ai_progress'] = int(progress or 0)
+
     def _ai_status_loop(self):
-        """AI 状态追踪循环"""
+        """AI 状态追踪循环。未配置 LLM 时显示 unconfigured，而不是误报工作中。"""
         interval = self.config.get('ai', {}).get('heartbeat_interval', 2)
 
         while self.running:
             try:
                 status = self.ai_tracker.get_status()
+                llm_ready = int(getattr(self.llm, 'available_count', 0) or 0) > 0
+                ai_status = status.get('status', 'idle') if llm_ready else 'unconfigured'
 
                 with self.state_lock:
-                    self.state['ai_status'] = status.get('status', 'idle')
+                    self.state['ai_status'] = ai_status
                     self.state['ai_task'] = status.get('task', '')
                     self.state['ai_progress'] = status.get('progress', 0)
             except Exception as e:

@@ -119,7 +119,7 @@ $ python agent_cli.py "全面扫描我的网络安全"
 - ✅ **总控 + 专门子智能体** — 总控只负责理解需求、委派任务、汇总结果；
   12 个专门子智能体各管一块能力，只绑定并只能执行自己名下的工具
 - ✅ **状态图编排** — `START → prepare → compress → supervisor → dispatch → <subagent> → approval → tools → finish_subagent → supervisor → END`
-- ✅ **多模型支持** — DeepSeek / 智谱 / 硅基流动，按 priority 自动故障转移
+- ✅ **多模型支持** — DeepSeek 预设 + 自定义 OpenAI 兼容端点（URL / API Key / 模型 / 参数），按 priority 自动故障转移
 - ✅ **31 个内置工具 + `query_history`** — 安全扫描、威胁情报、CVE 查询、命令沙箱、
   自审计、下载扫描、历史回查
 - ✅ **人工审批闸门** — `run_command` / `install_skill` / `recommend_mcp_server`
@@ -444,7 +444,7 @@ security:
     cpu_threshold: 80
     mem_threshold: 80
 
-# 大模型 API —— 三家都可选，配了哪家启哪家；
+# 大模型 API —— DeepSeek 预设或自定义 OpenAI 兼容端点，可同时配置；
 # 配多家时按 priority 自动故障转移（数字小的先试）
 llm:
   enabled: true
@@ -452,14 +452,14 @@ llm:
     enabled: true
     api_key: "${DEEPSEEK_API_KEY}"
     model: "deepseek-chat"
-  zhipu:
+  custom:
     enabled: false
-    api_key: "${ZHIPU_API_KEY}"
-    model: "glm-4-flash"
-  siliconflow:
-    enabled: false
-    api_key: "${SILICONFLOW_API_KEY}"
-    model: "deepseek-ai/DeepSeek-V3"
+    api_key: "${CUSTOM_LLM_API_KEY}"
+    base_url: "https://your-endpoint.example.com/v1"
+    model: "your-model"
+    max_tokens: 1024
+    temperature: 0.7
+    timeout: 30
 
 # MCP 服务器 (扩展工具, 安装前自动安全扫描)
 mcp_servers: []
@@ -497,7 +497,7 @@ agent:
 |---|---|---|
 | **PC Agent** | Python 3.10+ | 主控程序 |
 | **系统监控** | psutil, pywin32, Windows EventLog | 进程/网络/事件日志 |
-| **LLM** | OpenAI-compatible API | DeepSeek / 智谱 / 硅基流动 |
+| **LLM** | OpenAI-compatible API | DeepSeek 预设 / 自定义端点（URL、Key、模型、参数） |
 | **Agent 编排** | LangGraph 1.x (LTS) + langchain-core | 多智能体状态图 + 检查点 + 人工中断 |
 | **多智能体协作** | Supervisor + 12 个专门子智能体 | 工具所有权隔离 + 顺序委派 |
 | **上下文管理** | token 估算 + 滚动摘要 + turn 级 JSONL | 80% 触发 / 50% 目标 |
@@ -566,6 +566,7 @@ curl http://127.0.0.1:8765/api
 - `GET /api` — 自描述端点目录与流事件类型（AX）
 - `GET /api/state` — 实时安全状态
 - `GET /api/agent/status` — Agent 就绪状态、LLM 可用性、会话 ID、摘要
+- `GET /api/settings/llm` / `POST /api/settings/llm` — 查看模型配置状态、写入 DeepSeek 或自定义端点参数（URL / API Key / 模型 / max_tokens / temperature / timeout）并热重载
 - `GET /api/conversations` / `POST /api/conversations/open` / `POST /api/conversations/new`
 - `POST /api/chat` — 流式对话，返回 `application/x-ndjson`：
   `text` / `agent_start` / `agent_end` / `tool_start` / `tool_result` / `approval_request` / `error` / `done`

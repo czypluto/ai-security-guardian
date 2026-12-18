@@ -155,43 +155,39 @@ class AgentConfig:
         providers = []
         llm_cfg = cfg.get("llm", {})
 
-        # LLM providers —— 三家都是**可选**的，配了哪家就启用哪家。
-        # priority 决定 LLMRouter 的尝试顺序（数字小的先试）。
-        #
-        # 原先这里只构造 DeepSeek，另外两家藏在 pc_agent/main.py 的一个手动回退
-        # 分支里、且只有在 AgentConfig 解析不出任何 provider 时才会走到 ——
-        # 于是 README 宣称的「多模型自动故障转移」实际没有对象可转。
-        # 表驱动之后，加一家供应商只需要往这里加一行。
+        # LLM providers —— DeepSeek 预设 + 用户自定义（任意 OpenAI 兼容端点）。
+        # priority 决定 LLMRouter 的尝试顺序（数字小的先试），两者都配置时
+        # 自动按 priority 故障转移。
         presets = {
             "deepseek": {
                 "base_url": "https://api.deepseek.com/v1",
                 "model": "deepseek-chat",
                 "priority": 0,
             },
-            "zhipu": {
-                "base_url": "https://open.bigmodel.cn/api/paas/v4",
-                "model": "glm-4-flash",
+            "custom": {
+                "base_url": "",
+                "model": "",
                 "priority": 1,
-            },
-            "siliconflow": {
-                "base_url": "https://api.siliconflow.cn/v1",
-                "model": "deepseek-ai/DeepSeek-V3",
-                "priority": 2,
             },
         }
 
         for name, preset in presets.items():
             pcfg = llm_cfg.get(name) or {}
-            if not pcfg.get("enabled"):
+            if not isinstance(pcfg, dict) or not pcfg.get("enabled"):
                 continue
             api_key = cls._resolve_env(pcfg.get("api_key", ""))
             if not api_key or _is_placeholder_key(api_key):
                 continue
+            base_url = str(pcfg.get("base_url") or preset["base_url"] or "").strip()
+            model = str(pcfg.get("model") or preset["model"] or "").strip()
+            if not base_url or not model:
+                # 自定义 provider 必须显式提供 base_url 和 model
+                continue
             providers.append(LLMProvider(
                 name=name,
                 api_key=api_key,
-                base_url=pcfg.get("base_url") or preset["base_url"],
-                model=pcfg.get("model") or preset["model"],
+                base_url=base_url,
+                model=model,
                 max_tokens=int(pcfg.get("max_tokens", 1024)),
                 temperature=float(pcfg.get("temperature", 0.7)),
                 timeout=int(pcfg.get("timeout", 30)),

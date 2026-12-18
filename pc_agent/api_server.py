@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import sys
 import threading
@@ -45,6 +46,94 @@ logger = logging.getLogger("Guardian.API")
 
 QUICK_ACTIONS = ("scan", "virus", "vuln", "report", "fix")
 AGENT_QUICK_ACTIONS = ("report", "fix")
+
+# LLM providers exposed to the UI settings panel (single source for env/config write).
+# DeepSeek 走内置预设；custom 由用户填写任意 OpenAI 兼容端点参数。
+LLM_PROVIDERS: dict[str, dict] = {
+    "deepseek": {
+        "label": "DeepSeek",
+        "env": "DEEPSEEK_API_KEY",
+        "model": "deepseek-chat",
+        "base_url": "https://api.deepseek.com/v1",
+        "custom": False,
+    },
+    "custom": {
+        "label": "自定义",
+        "env": "CUSTOM_LLM_API_KEY",
+        "model": "",
+        "base_url": "",
+        "custom": True,
+    },
+}
+
+CUSTOM_DEFAULTS = {"max_tokens": 1024, "temperature": 0.7, "timeout": 30}
+
+
+def _normalize_base_url(url: str) -> str:
+    """Validate and normalize an OpenAI-compatible base URL."""
+    from urllib.parse import urlparse
+
+    value = str(url or "").strip().rstrip("/")
+    if not value:
+        raise ValueError("base_url is required")
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("base_url must be an http(s) URL")
+    suffix = "/chat/completions"
+    if value.endswith(suffix):
+        value = value[: -len(suffix)].rstrip("/")
+        if not value:
+            raise ValueError("base_url must include a host")
+    return value
+
+
+def _parse_optional_int(value, name: str, low: int, high: int):
+    if value in (None, ""):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
+    if number < low or number > high:
+        raise ValueError(f"{name} must be between {low} and {high}")
+    return number
+
+
+def _parse_optional_float(value, name: str, low: float, high: float):
+    if value in (None, ""):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number") from None
+    if number < low or number > high:
+        raise ValueError(f"{name} must be between {low} and {high}")
+    return number
+
+
+def _write_env_value(path: Path, key: str, value: str):
+    """在 .env 中写入/替换 KEY=VALUE，保留其它行。"""
+    lines: list[str] = []
+    if path.exists():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+    prefix = f"{key}="
+    replaced = False
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped.startswith("#") and stripped.startswith(prefix):
+            if not replaced:
+                out.append(f"{key}={value}")
+                replaced = True
+            continue
+        out.append(line)
+    if not replaced:
+        out.append(f"{key}={value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
 
 
 class BridgeError(RuntimeError):
@@ -165,8 +254,18 @@ class ChatSession:
             self._pending.pop(request_id, None)
         return decision
 
+    def _report_activity(self, status: str, task: str = ''):
+        controller = self.bridge.controller
+        fn = getattr(controller, "set_ai_activity", None)
+        if callable(fn):
+            try:
+                fn(status, task)
+            except Exception:  # noqa: BLE001 - 状态上报失败不影响对话
+                pass
+
     def _run(self):
         had_error = False
+        self._report_activity("working", f"对话: {self.message[:40]}")
         try:
             try:
                 self.agent.approval_callback = self._approval_callback
@@ -201,6 +300,7 @@ class ChatSession:
                 "conversation_id": getattr(self.agent, "conversation_id", None),
             })
             self.bridge._session_finished(self)
+            self._report_activity("idle", "")
 
 
 # ---- Bridge ----
@@ -210,10 +310,12 @@ class GuardianBridge:
 
     def __init__(self, controller, logger: Optional[logging.Logger] = None,
                  config_path: Optional[str] = None, agent=None,
-                 agent_factory=None, approval_timeout: Optional[float] = None):
+                 agent_factory=None, approval_timeout: Optional[float] = None,
+                 env_path: Optional[str] = None):
         self.controller = controller
         self.logger = logger or logging.getLogger("Guardian.Bridge")
-        self.config_path = config_path or str(Path(__file__).parent / "config.yaml")
+        self.config_path = Path(config_path) if config_path else Path(__file__).parent / "config.yaml"
+        self.env_path = Path(env_path) if env_path else _ROOT / ".env"
         self._agent = agent
         self._agent_factory = agent_factory
         self._agent_lock = threading.Lock()
@@ -251,7 +353,7 @@ class GuardianBridge:
         from agent.core import AgentCore
         from agent.knowledge_base import get_knowledge_base
 
-        cfg = AgentConfig.from_config_file(self.config_path)
+        cfg = AgentConfig.from_config_file(str(self.config_path))
         cfg.approval_mode = "interactive"
         kb = None
         if cfg.knowledge_base_enabled:
@@ -290,6 +392,162 @@ class GuardianBridge:
         with self._session_lock:
             if self._active_session is session:
                 self._active_session = None
+
+    # ---- LLM settings ----
+
+    def llm_settings(self) -> dict:
+        """Return provider status without exposing full API keys."""
+        from agent.config import AgentConfig
+
+        try:
+            cfg = AgentConfig.from_config_file(str(self.config_path))
+            by_name = {p.name: p for p in cfg.providers}
+        except Exception as e:  # noqa: BLE001
+            self.logger.debug("读取 LLM 配置失败: %s", e)
+            by_name = {}
+
+        controller_llm = getattr(self.controller, "llm", None)
+        llm_available = int(getattr(controller_llm, "available_count", 0) or 0)
+        providers = []
+        for name, meta in LLM_PROVIDERS.items():
+            p = by_name.get(name)
+            configured = p is not None
+            key_hint = ""
+            if configured and p.api_key:
+                key_hint = "…" + p.api_key[-4:] if len(p.api_key) > 4 else "已配置"
+            providers.append({
+                "name": name,
+                "label": meta["label"],
+                "custom": bool(meta.get("custom")),
+                "model": p.model if configured else meta["model"],
+                "default_model": meta["model"],
+                "base_url": p.base_url if configured else meta["base_url"],
+                "default_base_url": meta["base_url"],
+                "max_tokens": p.max_tokens if configured else CUSTOM_DEFAULTS["max_tokens"],
+                "temperature": p.temperature if configured else CUSTOM_DEFAULTS["temperature"],
+                "timeout": p.timeout if configured else CUSTOM_DEFAULTS["timeout"],
+                "priority": p.priority if configured else (1 if meta.get("custom") else 0),
+                "configured": configured,
+                "key_hint": key_hint,
+            })
+        return {"providers": providers, "llm_available": llm_available}
+
+    def _write_llm_config(self, provider: str, model: Optional[str] = None,
+                          base_url: Optional[str] = None,
+                          max_tokens: Optional[int] = None,
+                          temperature: Optional[float] = None,
+                          timeout: Optional[int] = None):
+        import yaml
+
+        cfg: dict = {}
+        if self.config_path.exists():
+            try:
+                loaded = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+                if isinstance(loaded, dict):
+                    cfg = loaded
+            except Exception as e:  # noqa: BLE001
+                self.logger.warning("读取配置失败(%s)，将重建 llm 配置", e)
+        llm_cfg = cfg.get("llm")
+        if not isinstance(llm_cfg, dict):
+            llm_cfg = {}
+        llm_cfg["enabled"] = True
+        pcfg = llm_cfg.get(provider)
+        if not isinstance(pcfg, dict):
+            pcfg = {}
+        pcfg["enabled"] = True
+        pcfg["api_key"] = "${" + LLM_PROVIDERS[provider]["env"] + "}"
+        if model and model.strip():
+            pcfg["model"] = model.strip()
+        elif not pcfg.get("model"):
+            pcfg["model"] = LLM_PROVIDERS[provider]["model"]
+        if base_url and base_url.strip():
+            pcfg["base_url"] = base_url.strip()
+        if max_tokens is not None:
+            pcfg["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            pcfg["temperature"] = float(temperature)
+        if timeout is not None:
+            pcfg["timeout"] = int(timeout)
+        # 当前保存的 provider 设为最高优先级；其他已启用 provider 降为备选
+        pcfg["priority"] = 0
+        for other in LLM_PROVIDERS:
+            if other == provider:
+                continue
+            others = llm_cfg.get(other)
+            if isinstance(others, dict):
+                try:
+                    cur = int(others.get("priority", 1) or 1)
+                except (TypeError, ValueError):
+                    cur = 1
+                others["priority"] = max(1, cur)
+        llm_cfg[provider] = pcfg
+        cfg["llm"] = llm_cfg
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(
+            yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    def save_llm_settings(self, provider: str, api_key: str,
+                          model: Optional[str] = None,
+                          base_url: Optional[str] = None,
+                          max_tokens=None, temperature=None,
+                          timeout=None) -> dict:
+        """Persist API key + provider params, then hot-reload the LLM client."""
+        provider = str(provider or "").strip().lower()
+        if provider not in LLM_PROVIDERS:
+            raise ValueError(f"unknown provider: {provider}")
+        api_key = str(api_key or "").strip()
+        if not api_key:
+            raise ValueError("api_key is required")
+        if self.busy:
+            raise ChatBusyError("对话进行中，无法修改模型配置")
+
+        meta = LLM_PROVIDERS[provider]
+        model_val = str(model or "").strip()
+        base_val = str(base_url or "").strip()
+        parsed_max_tokens = _parse_optional_int(max_tokens, "max_tokens", 1, 131072)
+        parsed_temperature = _parse_optional_float(temperature, "temperature", 0.0, 2.0)
+        parsed_timeout = _parse_optional_int(timeout, "timeout", 1, 600)
+
+        if meta.get("custom"):
+            if not model_val:
+                raise ValueError("model is required")
+            base_val = _normalize_base_url(base_val)
+            if parsed_max_tokens is None:
+                parsed_max_tokens = CUSTOM_DEFAULTS["max_tokens"]
+            if parsed_temperature is None:
+                parsed_temperature = CUSTOM_DEFAULTS["temperature"]
+            if parsed_timeout is None:
+                parsed_timeout = CUSTOM_DEFAULTS["timeout"]
+        elif base_val:
+            base_val = _normalize_base_url(base_val)
+
+        env_name = meta["env"]
+        _write_env_value(self.env_path, env_name, api_key)
+        os.environ[env_name] = api_key
+        self._write_llm_config(
+            provider, model=model_val or None, base_url=base_val or None,
+            max_tokens=parsed_max_tokens, temperature=parsed_temperature,
+            timeout=parsed_timeout,
+        )
+
+        reload_fn = getattr(self.controller, "reload_llm", None)
+        if callable(reload_fn):
+            try:
+                reload_fn()
+            except Exception as e:  # noqa: BLE001
+                self.logger.warning("热重载 LLM 失败: %s", e)
+
+        # 丢弃旧 AgentCore，下一次对话使用新配置重建
+        with self._agent_lock:
+            self._agent = None
+            self._agent_error = ""
+            self._warmup_started = False
+
+        result = self.llm_settings()
+        result["ok"] = True
+        return result
 
     # ---- state / logs ----
 
@@ -524,6 +782,15 @@ API_CATALOG: dict[str, Any] = {
          "description": "Tail guardian log lines"},
         {"method": "GET", "path": "/api/agent/status",
          "description": "Agent readiness, LLM availability, conversation id, summary"},
+        {"method": "GET", "path": "/api/settings/llm",
+         "description": "LLM provider list and masked configuration status"},
+        {"method": "POST", "path": "/api/settings/llm",
+         "body": {"provider": "deepseek|custom", "api_key": "string",
+                  "model": "string", "base_url": "string (custom required)",
+                  "max_tokens": "integer (custom, default 1024)",
+                  "temperature": "number 0-2 (custom, default 0.7)",
+                  "timeout": "integer seconds (custom, default 30)"},
+         "description": "Save API key/endpoint to .env + config.yaml and hot-reload LLM"},
         {"method": "GET", "path": "/api/conversations",
          "description": "List archived conversations"},
         {"method": "POST", "path": "/api/conversations/open",
@@ -685,6 +952,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"lines": bridge.logs(lines)})
             elif path == "/api/agent/status":
                 self._send_json(200, bridge.agent_status())
+            elif path == "/api/settings/llm":
+                self._send_json(200, bridge.llm_settings())
             elif path == "/api/conversations":
                 self._send_json(200, {"conversations": bridge.list_conversations()})
             else:
@@ -752,6 +1021,24 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 self._stream_ndjson(bridge.quick_stream(action),
                                     on_disconnect=bridge.cancel_chat)
+            elif path == "/api/settings/llm":
+                try:
+                    result = bridge.save_llm_settings(
+                        provider=body.get("provider", ""),
+                        api_key=body.get("api_key", ""),
+                        model=body.get("model"),
+                        base_url=body.get("base_url"),
+                        max_tokens=body.get("max_tokens"),
+                        temperature=body.get("temperature"),
+                        timeout=body.get("timeout"),
+                    )
+                except ValueError as e:
+                    self._send_json(400, {"error": "bad_request", "detail": str(e)})
+                    return
+                except ChatBusyError as e:
+                    self._bridge_error(e)
+                    return
+                self._send_json(200, result)
             elif path == "/api/conversations/open":
                 conversation_id = body.get("conversation_id")
                 if not isinstance(conversation_id, str) or not conversation_id:

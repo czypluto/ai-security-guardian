@@ -29,8 +29,6 @@ from agent.llm import LLMRouter  # noqa: E402
 
 class Provider(Enum):
     DEEPSEEK = "deepseek"
-    ZHIPU = "zhipu"
-    SILICONFLOW = "siliconflow"
     CUSTOM = "custom"
 
 @dataclass
@@ -134,17 +132,11 @@ class MultiLLMClient:
             self.logger.debug(f"⏭️  跳过 (无API Key): {config.provider.value}/{config.model}")
 
     def add_from_preset(self, preset_name: str, api_key: str):
-        """从预设添加模型"""
+        """从预设添加模型（仅保留 DeepSeek；其他模型走自定义配置）"""
         presets = {
-            "deepseek-chat":       ("deepseek",    "https://api.deepseek.com/v1"),
-            "deepseek-reasoner":   ("deepseek",    "https://api.deepseek.com/v1"),
-            "deepseek-v4-pro":     ("deepseek",    "https://api.deepseek.com/v1"),
-            "glm-4-flash":         ("zhipu",       "https://open.bigmodel.cn/api/paas/v4"),
-            "glm-4":               ("zhipu",       "https://open.bigmodel.cn/api/paas/v4"),
-            "glm-4-plus":          ("zhipu",       "https://open.bigmodel.cn/api/paas/v4"),
-            "silicon-deepseek-v3": ("siliconflow", "https://api.siliconflow.cn/v1"),
-            "silicon-qwen-2.5":    ("siliconflow", "https://api.siliconflow.cn/v1"),
-            "silicon-glm-4":       ("siliconflow", "https://api.siliconflow.cn/v1"),
+            "deepseek-chat":     ("deepseek", "https://api.deepseek.com/v1"),
+            "deepseek-reasoner": ("deepseek", "https://api.deepseek.com/v1"),
+            "deepseek-v4-pro":   ("deepseek", "https://api.deepseek.com/v1"),
         }
         info = presets.get(preset_name)
         if info:

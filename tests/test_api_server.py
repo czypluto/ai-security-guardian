@@ -202,6 +202,17 @@ def server_factory():
 # ---- Bridge / ChatSession（不经过 HTTP）----
 
 class TestBridgeChatSession:
+    def test_chat_reports_working_then_idle(self):
+        controller = _FakeController()
+        activities = []
+        controller.set_ai_activity = lambda status, task="", progress=0: activities.append(
+            (status, task))
+        agent = _FakeAgent([{"type": "text", "content": "ok"}])
+        bridge = GuardianBridge(controller, agent=agent)
+        list(bridge.open_chat("你好").events())
+        assert activities[0][0] == "working"
+        assert activities[-1][0] == "idle"
+
     def test_streams_events_and_done(self):
         agent = _FakeAgent([
             {"type": "agent_start", "name": "network", "display_name": "网络威胁检测",
@@ -491,3 +502,165 @@ class TestApprovalHandshakeHTTP:
         assert status == 200
         assert agent.last_decision == {"approved": False, "reason": "approval_timeout"}
         assert any(e["type"] == "approval_request" for e in events)
+
+
+# ---- LLM 设置（界面 API Key 配置入口）----
+
+class TestLLMSettings:
+    def _bridge(self, tmp_path, monkeypatch, controller=None):
+        for key in ("DEEPSEEK_API_KEY", "CUSTOM_LLM_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        controller = controller or _FakeController(llm_available=0)
+        cfg_path = tmp_path / "config.yaml"
+        env_path = tmp_path / ".env"
+
+        def reload_llm():
+            from agent.config import AgentConfig
+            cfg = AgentConfig.from_config_file(str(cfg_path))
+            controller.llm.available_count = len(cfg.providers)
+            return len(cfg.providers)
+
+        controller.reload_llm = reload_llm
+        bridge = GuardianBridge(
+            controller, config_path=str(cfg_path), env_path=str(env_path),
+            agent=_FakeAgent(),
+        )
+        return bridge, controller, cfg_path, env_path
+
+    def test_get_lists_unconfigured_providers(self, server_factory, tmp_path, monkeypatch):
+        bridge, *_ = self._bridge(tmp_path, monkeypatch)
+        srv = server_factory(bridge)
+        status, data = _json_request(srv.port, "GET", "/api/settings/llm")
+        assert status == 200
+        names = [p["name"] for p in data["providers"]]
+        assert names == ["deepseek", "custom"]
+        assert all(p["configured"] is False for p in data["providers"])
+        custom = next(p for p in data["providers"] if p["name"] == "custom")
+        assert custom["custom"] is True
+        assert custom["default_model"] == ""
+        assert data["llm_available"] == 0
+
+    def test_save_writes_env_and_yaml_and_hot_reloads(
+            self, server_factory, tmp_path, monkeypatch):
+        bridge, controller, cfg_path, env_path = self._bridge(tmp_path, monkeypatch)
+        env_path.write_text("FOO=bar\nDEEPSEEK_API_KEY=old-key\n", encoding="utf-8")
+        srv = server_factory(bridge)
+
+        status, data = _json_request(
+            srv.port, "POST", "/api/settings/llm",
+            {"provider": "deepseek", "api_key": "sk-secret-1234",
+             "model": "deepseek-chat"},
+        )
+        assert status == 200
+        assert data["ok"] is True
+        assert data["llm_available"] == 1
+        deepseek = next(p for p in data["providers"] if p["name"] == "deepseek")
+        assert deepseek["configured"] is True
+        assert deepseek["key_hint"] == "…1234"
+        assert "sk-secret-1234" not in json.dumps(data, ensure_ascii=False)
+
+        env_text = env_path.read_text(encoding="utf-8")
+        assert "FOO=bar" in env_text
+        assert "DEEPSEEK_API_KEY=sk-secret-1234" in env_text
+        assert "old-key" not in env_text
+
+        import yaml
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        assert cfg["llm"]["enabled"] is True
+        assert cfg["llm"]["deepseek"]["enabled"] is True
+        assert cfg["llm"]["deepseek"]["api_key"] == "${DEEPSEEK_API_KEY}"
+        assert cfg["llm"]["deepseek"]["model"] == "deepseek-chat"
+        assert controller.llm.available_count == 1
+        assert bridge.agent is None, "保存后应重建 AgentCore 以使用新配置"
+
+        status, status_data = _json_request(srv.port, "GET", "/api/settings/llm")
+        assert status == 200
+        assert status_data["llm_available"] == 1
+
+    def test_save_custom_provider_with_all_params(
+            self, server_factory, tmp_path, monkeypatch):
+        bridge, controller, cfg_path, env_path = self._bridge(tmp_path, monkeypatch)
+        srv = server_factory(bridge)
+
+        status, data = _json_request(
+            srv.port, "POST", "/api/settings/llm",
+            {"provider": "custom", "api_key": "sk-custom-5678",
+             "base_url": "https://llm.example.com/v1/chat/completions",
+             "model": "my-model", "max_tokens": "2048",
+             "temperature": "0.3", "timeout": "45"},
+        )
+        assert status == 200
+        assert data["ok"] is True
+        assert data["llm_available"] == 1
+        custom = next(p for p in data["providers"] if p["name"] == "custom")
+        assert custom["configured"] is True
+        assert custom["base_url"] == "https://llm.example.com/v1"
+        assert custom["model"] == "my-model"
+        assert custom["max_tokens"] == 2048
+        assert custom["temperature"] == 0.3
+        assert custom["timeout"] == 45
+        assert custom["key_hint"] == "…5678"
+        assert "sk-custom-5678" not in json.dumps(data, ensure_ascii=False)
+
+        env_text = env_path.read_text(encoding="utf-8")
+        assert "CUSTOM_LLM_API_KEY=sk-custom-5678" in env_text
+
+        import yaml
+        cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        custom_cfg = cfg["llm"]["custom"]
+        assert custom_cfg["enabled"] is True
+        assert custom_cfg["api_key"] == "${CUSTOM_LLM_API_KEY}"
+        assert custom_cfg["base_url"] == "https://llm.example.com/v1"
+        assert custom_cfg["model"] == "my-model"
+        assert custom_cfg["max_tokens"] == 2048
+        assert custom_cfg["temperature"] == 0.3
+        assert custom_cfg["timeout"] == 45
+        assert controller.llm.available_count == 1
+        assert bridge.agent is None
+
+    def test_switching_provider_promotes_selected_to_primary(
+            self, server_factory, tmp_path, monkeypatch):
+        bridge, controller, cfg_path, _ = self._bridge(tmp_path, monkeypatch)
+        srv = server_factory(bridge)
+        _json_request(srv.port, "POST", "/api/settings/llm",
+                      {"provider": "deepseek", "api_key": "sk-deep-secret"})
+        status, data = _json_request(
+            srv.port, "POST", "/api/settings/llm",
+            {"provider": "custom", "api_key": "sk-custom-secret",
+             "base_url": "https://llm.example.com/v1", "model": "my-model"})
+        assert status == 200
+        custom = next(p for p in data["providers"] if p["name"] == "custom")
+        deepseek = next(p for p in data["providers"] if p["name"] == "deepseek")
+        assert custom["priority"] == 0
+        assert deepseek["priority"] >= 1
+
+        from agent.config import AgentConfig
+        cfg = AgentConfig.from_config_file(str(cfg_path))
+        assert [p.name for p in cfg.providers] == ["custom", "deepseek"]
+
+    def test_validation_errors(self, server_factory, tmp_path, monkeypatch):
+        bridge, *_ = self._bridge(tmp_path, monkeypatch)
+        srv = server_factory(bridge)
+        status, body = _json_request(
+            srv.port, "POST", "/api/settings/llm",
+            {"provider": "unknown", "api_key": "k"})
+        assert status == 400
+        status, body = _json_request(
+            srv.port, "POST", "/api/settings/llm",
+            {"provider": "deepseek", "api_key": "  "})
+        assert status == 400
+        # 自定义必填项与参数范围校验
+        bad_bodies = [
+            {"provider": "custom", "api_key": "k", "model": "m"},  # 缺 base_url
+            {"provider": "custom", "api_key": "k", "base_url": "https://x"},  # 缺 model
+            {"provider": "custom", "api_key": "k", "base_url": "ftp://x", "model": "m"},
+            {"provider": "custom", "api_key": "k", "base_url": "https://x",
+             "model": "m", "max_tokens": "0"},
+            {"provider": "custom", "api_key": "k", "base_url": "https://x",
+             "model": "m", "temperature": "3"},
+            {"provider": "custom", "api_key": "k", "base_url": "https://x",
+             "model": "m", "timeout": "abc"},
+        ]
+        for body in bad_bodies:
+            status, _ = _json_request(srv.port, "POST", "/api/settings/llm", body)
+            assert status == 400, body

@@ -159,31 +159,46 @@ def _write_yaml(tmp_path, llm_section):
 
 
 class TestMultipleProviders:
-    """三家供应商都要能装配上 —— 「多模型自动故障转移」的前提是有对象可转。
+    """DeepSeek 预设 + 自定义 OpenAI 兼容端点都能装配，支持按 priority 故障转移。"""
 
-    原先 from_config_file 只构造 DeepSeek，另外两家藏在一个几乎走不到的回退
-    分支里，于是文档宣称的故障转移实际从未发生过。
-    """
-
-    def test_all_three_configured(self, tmp_path):
+    def test_deepseek_and_custom_configured(self, tmp_path):
         path = _write_yaml(tmp_path, {
             "deepseek": {"enabled": True, "api_key": "sk-deepseek-real"},
-            "zhipu": {"enabled": True, "api_key": "zhipu-key-real"},
-            "siliconflow": {"enabled": True, "api_key": "sk-silicon-real"},
+            "custom": {
+                "enabled": True,
+                "api_key": "sk-custom-real",
+                "base_url": "https://llm.example.com/v1",
+                "model": "my-model",
+                "max_tokens": 2048,
+                "temperature": 0.3,
+                "timeout": 45,
+            },
         })
         cfg = AgentConfig.from_config_file(path)
-        assert [p.name for p in cfg.providers] == ["deepseek", "zhipu", "siliconflow"]
-        # 真实端点与真实模型 id
-        assert cfg.providers[1].base_url == "https://open.bigmodel.cn/api/paas/v4"
-        assert all("v4-pro" not in p.model for p in cfg.providers)
+        assert [p.name for p in cfg.providers] == ["deepseek", "custom"]
+        custom = cfg.providers[1]
+        assert custom.base_url == "https://llm.example.com/v1"
+        assert custom.model == "my-model"
+        assert custom.max_tokens == 2048
+        assert custom.temperature == 0.3
+        assert custom.timeout == 45
 
     def test_disabled_provider_is_skipped(self, tmp_path):
         path = _write_yaml(tmp_path, {
             "deepseek": {"enabled": True, "api_key": "sk-deepseek-real"},
-            "zhipu": {"enabled": False, "api_key": "zhipu-key-real"},
+            "custom": {"enabled": False, "api_key": "sk-custom-real",
+                       "base_url": "https://llm.example.com/v1", "model": "my-model"},
         })
         cfg = AgentConfig.from_config_file(path)
         assert [p.name for p in cfg.providers] == ["deepseek"]
+
+    def test_custom_requires_base_url_and_model(self, tmp_path):
+        path = _write_yaml(tmp_path, {
+            "custom": {"enabled": True, "api_key": "sk-custom-real",
+                       "base_url": "https://llm.example.com/v1"},
+        })
+        cfg = AgentConfig.from_config_file(path)
+        assert cfg.providers == []
 
     def test_missing_key_is_skipped(self, tmp_path):
         path = _write_yaml(tmp_path, {
@@ -196,7 +211,8 @@ class TestMultipleProviders:
         """`sk-xxxxx` 这类占位符不能算「已配置」—— 否则会拿它去请求然后吃 401。"""
         path = _write_yaml(tmp_path, {
             "deepseek": {"enabled": True, "api_key": "sk-xxxxxxxxxxxxxxxx"},
-            "zhipu": {"enabled": True, "api_key": "your-api-key-here"},
+            "custom": {"enabled": True, "api_key": "your-api-key-here",
+                       "base_url": "https://llm.example.com/v1", "model": "my-model"},
         })
         cfg = AgentConfig.from_config_file(path)
         assert cfg.providers == []
@@ -204,11 +220,11 @@ class TestMultipleProviders:
     def test_priority_defaults_order_the_failover(self, tmp_path):
         path = _write_yaml(tmp_path, {
             "deepseek": {"enabled": True, "api_key": "sk-deepseek-real"},
-            "zhipu": {"enabled": True, "api_key": "zhipu-key-real"},
-            "siliconflow": {"enabled": True, "api_key": "sk-silicon-real"},
+            "custom": {"enabled": True, "api_key": "sk-custom-real",
+                       "base_url": "https://llm.example.com/v1", "model": "my-model"},
         })
         cfg = AgentConfig.from_config_file(path)
-        assert [p.priority for p in cfg.providers] == [0, 1, 2]
+        assert [p.priority for p in cfg.providers] == [0, 1]
 
     def test_explicit_model_override(self, tmp_path):
         path = _write_yaml(tmp_path, {

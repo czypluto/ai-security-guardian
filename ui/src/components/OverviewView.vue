@@ -16,7 +16,13 @@ const defenderOn = computed(() => props.state?.defender_on !== false)
 const cpu = computed(() => clamp(props.state?.cpu_usage ?? 0))
 const mem = computed(() => clamp(props.state?.mem_usage ?? 0))
 const aiStatus = computed(() => {
-  const map = { idle: '空闲', working: '工作中', alert: '警报', offline: '离线' }
+  const map = {
+    idle: '空闲',
+    working: '工作中',
+    alert: '警报',
+    offline: '离线',
+    unconfigured: '未配置',
+  }
   return map[props.state?.ai_status] || '空闲'
 })
 const netStatus = computed(() => {
